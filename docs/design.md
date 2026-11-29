@@ -35,7 +35,7 @@ Each person owns collections of assets, liabilities and accounts. Ownership, inc
 
 ## Cash flow
 
-- **Surplus:** after each month's bills, the allocator takes the cash above the tax holdback, the cash floor and any reserves. It sends that cash to ordered targets, each with a cap: liabilities up to their prepayment capacity, then tax-advantaged accounts up to their room, then taxable investments. The default order ranks targets by after-tax cost and can be overridden explicitly. Contributions to tax-advantaged accounts keep their start-of-year timing.
+- **Surplus:** after each month's bills, the allocator takes the cash above the tax holdback, the cash floor, an optional buffer of months of spending (default 0) and any reserves. It sends that cash to ordered targets, each with a cap: liabilities up to their prepayment capacity, then tax-advantaged accounts up to their room, then taxable investments. The default order ranks targets by after-tax cost and can be overridden explicitly. Contributions to tax-advantaged accounts keep their start-of-year timing.
 - **Shortfall:** a shortfall is drawn through the household withdrawal waterfall.
 - **Dated one-off actions** remain explicit events, for example repaying a bridge loan on a date or making a scheduled prepayment. Don't use events for standing surplus behaviour.
 
@@ -64,3 +64,4 @@ The code doesn't follow these principles yet in the following ways. Remove an en
 - **2026-11-29:** Model everything as collections of generic base types. Common logic goes in the base and edge cases on top.
 - **2026-11-29:** A property is one concept with a timeline of events (buy, live in, convert to rental, optionally sell). Without a sale, it's held to the horizon.
 - **2026-11-29:** Planned bases: a single cash allocator for surplus from any source, a `Liability` base and a thin `Asset` base.
+- **2026-11-29:** The allocator's default order ranks targets by after-tax cost, with an explicit override. By default it keeps only the cash floor; a buffer of months of spending is a setting, default 0.
