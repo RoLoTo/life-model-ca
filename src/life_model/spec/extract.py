@@ -138,6 +138,9 @@ class _Extractor:
             raise ValueError("the model has no living people to extract")
         self.assign_person_ids(people)
         person_specs = [self.person(p) for p in people]
+        events = self.events()
+        if self.stepped:
+            self.prune_cash_allocation_targets(person_specs, events)
         return s.HouseholdSpec(
             meta=self.meta(),
             economy=self.economy(),
@@ -146,8 +149,28 @@ class _Extractor:
             relationships=self.relationships(people),
             withdrawal_order=self.withdrawal_order(),
             withdrawal_floors=self.withdrawal_floors(),
-            events=self.events(),
+            events=events,
         )
+
+    @staticmethod
+    def prune_cash_allocation_targets(people: list[s.Person], events: list) -> None:
+        """Drop targets whose debt or account no longer exists at the new opening date."""
+        from .validate import cash_allocation_liability_ids
+
+        liabilities = cash_allocation_liability_ids(people, events)
+        for person in people:
+            policy = person.cash_allocation
+            if policy is None or policy.targets is None:
+                continue
+            opening = {a.id for a in person.accounts}
+            future = {e.account.id for e in events if isinstance(e, s.AddAccountEvent) and e.person == person.id}
+            available = liabilities | opening | future
+            targets = [
+                t for t in policy.targets if t.id in available and (t.source_bank is None or t.source_bank in opening)
+            ]
+            ids = {t.id for t in targets}
+            order = policy.order if isinstance(policy.order, str) else [key for key in policy.order if key in ids]
+            person.cash_allocation = policy.model_copy(update={"targets": targets, "order": order})
 
     def corporations(self) -> list[s.CorporationSpec]:
         from dataclasses import asdict
@@ -453,6 +476,8 @@ class _Extractor:
                 end_year=policy.end_year,
                 reserve_ontario_tax=policy.reserve_ontario_tax,
             )
+        if person.cash_allocation is not None:
+            out["cash_allocation"] = s.CashAllocationPolicy.model_validate(asdict(person.cash_allocation))
         rc = person.roth_conversion_policy
         if rc is not None:
             out["roth_conversion"] = s.RothConversion(

@@ -652,13 +652,26 @@ class SurplusCash(NamedTuple):
     requested: Decimal
 
 
+def cash_above_floor(cash_after_tax: float, cash_floor: float) -> float:
+    """Non-negative surplus after protecting the remaining reserves."""
+    return max(0.0, snap_money(cash_after_tax - cash_floor))
+
+
+def planned_rrsp_cash_reserve(person: "Person", year: int, fraction: Decimal | None) -> float:
+    """Reserve a share of the year's eligible RRSP contribution using the owner's shared room."""
+    if not fraction:
+        return 0.0
+    room = next((a.room for a in person.canadian_deferred if a.kind == "RRSP" and a.room is not None), None)
+    return 0.0 if room is None else float(room.planned_contribution(year, Decimal(str(fraction))))
+
+
 def month_end_surplus_cash(
     person: "Person", *, cash_floor: float, cash_fraction: float, tax_holdback: float | None
 ) -> SurplusCash:
     """Compute spendable surplus, with any contribution reserve included in the cash floor."""
     cash_before = person.usable_bank_balance
     cash_after_tax = available_cash_after_tax(person) if tax_holdback is None else max(0.0, cash_before - tax_holdback)
-    surplus = max(0.0, snap_money(cash_after_tax - cash_floor))
+    surplus = cash_above_floor(cash_after_tax, cash_floor)
     requested = (Decimal(str(surplus)) * Decimal(str(cash_fraction))).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
     return SurplusCash(cash_before, snap_money(cash_before - cash_after_tax), requested)
 

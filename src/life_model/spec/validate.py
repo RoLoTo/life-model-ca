@@ -229,6 +229,19 @@ def validate_spec(
     return findings
 
 
+def cash_allocation_liability_ids(people: list[s.Person], events: list[s.Event]) -> set[str]:
+    ids = {debt.id for owner in people for debt in owner.debts}
+    ids.update(
+        home.id for owner in people for home in owner.housing if isinstance(home, s.Home) and home.mortgage is not None
+    )
+    ids.update(
+        event.home.id
+        for event in events
+        if isinstance(event, s.BuyHomeEvent) and (event.home.mortgage is not None or event.cash_funding is not None)
+    )
+    return {key for key in ids if key is not None}
+
+
 class _SpecChecker:
     def __init__(self, spec: s.HouseholdSpec, config: FinancialConfig):
         self.spec = spec
@@ -377,7 +390,7 @@ class _SpecChecker:
         the bills piles up in checking (the engine never invests it on its own)."""
         if self.end - self.start + 1 < self.LONG_RUN_YEARS:
             return
-        if any(p.savings_policy is not None for p in self.spec.people):
+        if any(p.savings_policy is not None or p.cash_allocation is not None for p in self.spec.people):
             return
         economy_yield = float(getattr(self.config.economy, "cash_yield", 0.0) or 0.0)
         low = []
@@ -1144,9 +1157,39 @@ class _SpecChecker:
                     self.error(f"{path}.savings_policy.source_bank", "the source must be a non-reserve bank account.")
             if policy.reserve_ontario_tax and self.spec.meta.ontario_retirement_tax is None:
                 self.error(f"{path}.savings_policy.reserve_ontario_tax", "requires the Ontario return policy")
+        if p.cash_allocation is not None:
+            self.check_cash_allocation(p, accounts, f"{path}.cash_allocation")
         rc = p.roth_conversion
         if rc is not None:
             self.check_conversion_refs(accounts, rc.source, rc.target, f"{path}.roth_conversion")
+
+    def check_cash_allocation(self, person: s.Person, accounts: dict, path: str) -> None:
+        policy = person.cash_allocation
+        assert policy is not None
+        if person.savings_policy is not None:
+            self.error(path, "use either cash_allocation or savings_policy for a person")
+        if policy.reserve_ontario_tax and self.spec.meta.ontario_retirement_tax is None:
+            self.error(f"{path}.reserve_ontario_tax", "requires the Ontario return policy")
+        liability_ids = cash_allocation_liability_ids(self.spec.people, self.spec.events)
+        opening_accounts = {account.id: account for account in person.accounts if account.id is not None}
+        for index, target in enumerate(policy.targets or ()):
+            target_path = f"{path}.targets[{index}]"
+            account = accounts.get(target.id)
+            allowed = isinstance(account, (s.BrokerageAccount, s.TFSA)) or target.id in liability_ids
+            if target.timing == "year_end":
+                allowed = isinstance(account, s.BrokerageAccount) or (
+                    isinstance(account, s.BankAccount) and not account.reserve and target.source_bank is not None
+                )
+            if not allowed:
+                self.error(
+                    f"{target_path}.id",
+                    f"{target.id!r} is not an eligible cash allocation target",
+                    code="unknown_reference",
+                )
+            if target.source_bank is not None:
+                source = opening_accounts.get(target.source_bank)
+                if not isinstance(source, s.BankAccount) or source.reserve:
+                    self.error(f"{target_path}.source_bank", "the source must be an owned, non-reserve opening bank")
 
     def check_conversion_refs(self, accounts: dict, source, target, path: str) -> None:
         if source is not None:

@@ -185,10 +185,18 @@ class RevolvingDebt(Liability):
             return 0.0
         return min(month_spending * self.spending_charge_pct / 100, self.get_available_credit())
 
+    @property
+    def _interest_bearing_balance(self) -> float:
+        return max(0.0, self.balance - getattr(self, "_unbilled", 0.0))
+
+    @property
+    def effective_rate_pct(self) -> float:
+        return self.rate_pct * (self._interest_bearing_balance / self.balance) if self.balance > 0 else 0.0
+
     def get_interest_amount(self, period: str = "month") -> float:
         """Interest accrued on the current balance for one period (monthly default); this month's new
         charges accrue none until billed."""
-        annual = max(0.0, self.balance - getattr(self, "_unbilled", 0.0)) * (self.yearly_interest_rate / 100)
+        annual = self._interest_bearing_balance * (self.yearly_interest_rate / 100)
         if period == "year":
             return annual
         if period == "month":

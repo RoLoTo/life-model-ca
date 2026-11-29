@@ -1370,12 +1370,9 @@ def _prepayment_reserves(
         from ..tax.ontario_policy import cash_reserve_for_owner
 
         tax_holdback = float(cash_reserve_for_owner(owner)) if event.reserve_ontario_tax else 0.0
-    cash_floor = event.cash_floor
-    if event.reserve_rrsp_fraction:
-        room = next((a.room for a in owner.canadian_deferred if a.kind == "RRSP" and a.room is not None), None)
-        if room is not None:
-            policy = getattr(builder.model, "income_tax_policy", None)
-            cash_floor += float(room.planned_contribution(when.year, event.reserve_rrsp_fraction, policy))
+    from ..policies import planned_rrsp_cash_reserve
+
+    cash_floor = event.cash_floor + planned_rrsp_cash_reserve(owner, when.year, event.reserve_rrsp_fraction)
     return cash_floor, tax_holdback
 
 

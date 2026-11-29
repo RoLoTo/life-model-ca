@@ -24,6 +24,7 @@ Events on the same day keep their scheduled order.
 import calendar
 import warnings
 from collections.abc import Callable
+from datetime import date
 from typing import ClassVar
 
 from .model import Event, EventKind, LifeModelAgent
@@ -72,6 +73,7 @@ class LifeEvents(LifeModelAgent):
         super().__init__(model)
         self.allow_past = allow_past
         self.life_events: list[LifeEvent] = []
+        self.month_end_callbacks: list[Callable[[date], None]] = []
         for life_event in [] if life_events is None else life_events:
             self.add(life_event)
 
@@ -121,11 +123,22 @@ class LifeEvents(LifeModelAgent):
         """Fire this month's events scheduled for ``stage`` and drop them from the schedule."""
         year, month = self.model.year, self.model.month
         due = [x for x in self.life_events if x.year == year and x.stage == stage and self.due_month(x) == month]
-        if not due:
-            return
-        self.life_events = [x for x in self.life_events if x not in due]
-        for life_event in sorted(due, key=lambda event: event.day or 1):
-            self._fire_one(life_event, stage)
+        if due:
+            self.life_events = [x for x in self.life_events if x not in due]
+        due.sort(key=lambda event: event.day or 1)
+        if stage == "post_step" and self.month_end_callbacks:
+            last_day = calendar.monthrange(year, month)[1]
+            for event in due:
+                if event.day != last_day:
+                    self._fire_one(event, stage)
+            for callback in self.month_end_callbacks:
+                callback(date(year, month, last_day))
+            for event in due:
+                if event.day == last_day:
+                    self._fire_one(event, stage)
+        else:
+            for event in due:
+                self._fire_one(event, stage)
 
     def pre_step(self):
         self._fire_stage("pre_step")

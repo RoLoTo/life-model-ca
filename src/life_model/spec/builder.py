@@ -32,7 +32,7 @@ Opening balances go through documented constructor arguments rather than adjustm
 construction: brokerage tax lots through ``BrokerageAccount(lots=)``, and a loan in progress through
 the loans' statement inputs (origination, current balance, months remaining).
 
-Standing savings policies (``contribution_plans``, ``savings_policy``, ``roth_conversion``) are attached
+Standing savings policies (``contribution_plans``, ``savings_policy``, ``cash_allocation``, ``roth_conversion``) are attached
 after every account exists (they reference accounts by id).
 
 Past-dated events: the builder never creates a ``LifeEvent`` dated before ``start_year`` and never
@@ -1242,7 +1242,7 @@ class _Builder:
     # --- standing savings policies ---
 
     def attach_policies(self, person, p: s.Person) -> None:
-        """Attach the person's contribution plans, savings sweep and standing Roth conversion."""
+        """Attach the person's standing contribution, surplus and conversion policies."""
         from ..policies import MAX, ContributionPlan, RothConversionPolicy, SavingsPolicy
 
         for plan in p.contribution_plans or ():
@@ -1277,6 +1277,29 @@ class _Builder:
                 start_year=savings.start_year,
                 end_year=savings.end_year,
                 reserve_ontario_tax=savings.reserve_ontario_tax,
+            )
+        if p.cash_allocation is not None:
+            from ..cash_allocation import (
+                CashAllocationPolicy,
+                CashAllocationReserve,
+                CashAllocationRunner,
+                CashAllocationTarget,
+            )
+
+            allocation = p.cash_allocation
+            CashAllocationRunner.for_model(self.model, self.event_schedule())
+            person.cash_allocation = CashAllocationPolicy(
+                **allocation.model_dump(exclude={"targets", "reserves"}),
+                reserves=[CashAllocationReserve(**r.model_dump()) for r in allocation.reserves],
+                targets=None
+                if allocation.targets is None
+                else [
+                    CashAllocationTarget(
+                        **target.model_dump(exclude={"reserves"}),
+                        reserves=[CashAllocationReserve(**r.model_dump()) for r in target.reserves],
+                    )
+                    for target in allocation.targets
+                ],
             )
         if p.roth_conversion is not None:
             rc = p.roth_conversion

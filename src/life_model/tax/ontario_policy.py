@@ -1,6 +1,6 @@
 """Connect the Ontario retirement-income tax rule to cash, dates and the native ledger."""
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import date
 from decimal import Decimal
 
@@ -719,6 +719,16 @@ class OntarioRetirementPolicy:
         return OntarioReturn(
             year, owner.name, self.settlement_dates[year], tax, money(withheld), self.working_income(year), inputs
         )
+
+    def projected_marginal_rate(self) -> float:
+        """Change in the current year's draft tax per dollar of additional ordinary income."""
+        from ..people.tax_unit import TaxUnit
+
+        inputs = self._tax_inputs(TaxUnit.for_member(self.owner))
+        deduction = self.rrsp_deductions.get(self.owner.model.year, D(0))
+        increment = D(100)
+        with_interest = replace(inputs, income=inputs.income + increment)
+        return float((with_interest.calculate(deduction).total - inputs.calculate(deduction).total) / increment)
 
     def cash_reserve_for_tax(self) -> Decimal:
         """Payables to retain before making an optional principal payment from settled cash."""

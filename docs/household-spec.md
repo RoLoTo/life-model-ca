@@ -188,6 +188,7 @@ Builds: `Person`.
 | `self_employment` | [SelfEmployment](#selfemployment) (optional) |  | — |  | Self-employment income (Schedule C). |
 | `contribution_plans` | list[[ContributionPlan](#contributionplan)] (optional) |  | — | `ContributionPlan` | Recurring contributions (person.add_contribution_plan). |
 | `savings_policy` | [SavingsPolicy](#savingspolicy) (optional) |  | — | `SavingsPolicy` | Surplus sweep above a cash floor (person.savings_policy). |
+| `cash_allocation` | [CashAllocationPolicy](#cashallocationpolicy) (optional) |  | — |  | Standing allocation of cash after bills. Mutually exclusive with savings_policy. |
 | `roth_conversion` | [RothConversion](#rothconversion) (optional) |  | — | `RothConversionPolicy` | A standing yearly Roth conversion (person.roth_conversion_policy). |
 
 ## EstimatedPayments
@@ -1258,6 +1259,51 @@ Builds: `SavingsPolicy`.
 | `start_year` | integer (optional) | year | — | `SavingsPolicy.start_year` | First transfer year, inclusive. |
 | `end_year` | integer (optional) | year | — | `SavingsPolicy.end_year` | Last transfer year, inclusive. |
 | `reserve_ontario_tax` | boolean |  | `False` |  | Protect unpaid and estimated Ontario income tax in addition to the cash floor. |
+
+## CashAllocationPolicy
+
+Allocate spendable bank cash after monthly bills, keeping tax, cash and contribution reserves.
+
+Builds: `CashAllocationPolicy`.
+
+| Field | Type | Unit | Default | Maps to | Description |
+|---|---|---|---|---|---|
+| `order` | `"after_tax_cost"` \\| list[string] |  | `"after_tax_cost"` |  | Rank by after-tax rate with cash as a cutoff, or give each target id in order. |
+| `targets` | list[[CashAllocationTarget](#cashallocationtarget)] (optional) |  | — |  | Configured targets. Omit to target all of this person's liabilities. |
+| `cash_floor` | number | currency | `0.0` |  | Cash to keep before funding targets. |
+| `buffer_months` | number | months | `0.0` |  | Keep this many months of the person's base and active recurring category spending. |
+| `reserve_ontario_tax` | boolean |  | `False` |  | Retain a single estimate of Ontario income tax owed. |
+| `reserve_rrsp_fraction` | Decimal | fraction | `0` |  | Fraction of the current tax year's planned RRSP contribution to retain. |
+| `reserves` | list[[CashAllocationReserve](#cashallocationreserve)] |  | [] |  | Dated earmarks protecting cash across all targets. |
+
+## CashAllocationTarget
+
+An optional prepayment or account contribution, sized against cash remaining at its turn.
+
+| Field | Type | Unit | Default | Maps to | Description |
+|---|---|---|---|---|---|
+| `id` | string |  | **required** |  | Id of a debt, a home with a mortgage, an owned TFSA or brokerage, or a year-end bank destination. |
+| `start` | date (optional) |  | — |  | First eligible month-end date, inclusive. |
+| `end` | date (optional) |  | — |  | Last eligible month-end date, inclusive. |
+| `months` | list[integer] (optional) |  | — |  | Calendar months eligible for funding (1–12). Omit for every month. |
+| `cash_fraction` | Decimal | fraction | `1` |  | Share of cash still available at this target's turn. |
+| `amount_cap` | number (optional) | currency | — |  | Maximum transfer per execution. |
+| `reserves` | list[[CashAllocationReserve](#cashallocationreserve)] |  | [] |  | Additional earmarks applied only to this target. |
+| `taxable_fraction` | number | fraction | `0.5` |  | Estimated taxable fraction of a brokerage's investment return. |
+| `timing` | `"month_end"` \\| `"year_end"` |  | `"month_end"` |  | Use year_end for a taxable sweep after December tax settlement and escalators. |
+| `source_bank` | string (optional) |  | — |  | Optional owned spendable bank account funding a year_end sweep. |
+
+## CashAllocationReserve
+
+An earmark held through the stated date, across the policy or for a single target.
+
+| Field | Type | Unit | Default | Maps to | Description |
+|---|---|---|---|---|---|
+| `until` | date |  | **required** |  | Last date the reserve applies, inclusive. |
+| `amount` | number | currency | `0.0` |  | Fixed amount to retain. |
+| `start` | date (optional) |  | — |  | First date the reserve applies, inclusive. |
+| `months` | list[integer] (optional) |  | — |  | Calendar months when this reserve applies (1–12). Omit for every month. |
+| `rrsp_fraction` | Decimal | fraction | `0` |  | Additional fraction of that tax year's planned RRSP contribution to retain. |
 
 ## RothConversion
 

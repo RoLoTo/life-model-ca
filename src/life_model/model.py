@@ -147,6 +147,7 @@ class EventKind(str, Enum):
     MORTGAGE_PAID_AT_MATURITY = "mortgage_paid_at_maturity"
     MORTGAGE_PREPAYMENT = "mortgage_prepayment"
     BRIDGE_PREPAYMENT = "bridge_prepayment"
+    CASH_ALLOCATION = "cash_allocation"
     PRIVATE_OPTIONS_EXERCISED = "private_options_exercised"
     PRIVATE_OPTION_EXERCISE_BLOCKED = "private_option_exercise_blocked"
     PRIVATE_OPTIONS_EXPIRED = "private_options_expired"
@@ -193,6 +194,8 @@ EVENT_KIND_DOCS: dict[str, str] = {
     "details: date, cash_before, cash_floor, tax_holdback, cash_fraction, requested, limit_remaining when capped).",
     "bridge_prepayment": "Month-end cash was applied to a dated credit line (amount: total paid; "
     "details: date, principal_paid, interest_paid, cash_before, cash_floor, tax_holdback, cash_fraction, requested).",
+    "cash_allocation": "Detail: month-end surplus allocated to debts or accounts (amount: total funded; "
+    "details: cash, tax holdback, reserves, and per-target amounts and skip reasons).",
     "private_options_exercised": "Private employee options exercised (details: date, quantity, benefit and cash).",
     "private_option_exercise_blocked": "A planned private option exercise could not proceed (date, quantity, reason).",
     "private_options_expired": "Unused private employee options expired (details: date and quantity).",
@@ -218,6 +221,7 @@ _DETAIL_KINDS = frozenset(
         EventKind.RMD,
         EventKind.PENALTY,
         EventKind.SHORTFALL_DEBT,
+        EventKind.CASH_ALLOCATION,
     }
 )
 

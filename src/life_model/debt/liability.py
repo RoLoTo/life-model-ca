@@ -37,6 +37,16 @@ class Liability(LifeModelAgent, ABC):
         return self.yearly_interest_rate
 
     @property
+    def effective_rate_pct(self) -> float:
+        """Annual interest rate on the booked balance, accounting for interest-free amounts."""
+        return self.rate_pct
+
+    @property
+    def allocation_id(self) -> str | None:
+        """Id used by standing cash allocation targets."""
+        return getattr(self, "spec_id", None)
+
+    @property
     def deductible_share(self) -> float:
         """Fraction of ongoing interest eligible by use of funds, before tax-return limits."""
         return 0.0
@@ -49,15 +59,18 @@ class Liability(LifeModelAgent, ABC):
         """Maximum extra payment up to the payoff amount and any lender limits."""
         return max(0.0, self.payoff_amount(when))
 
-    def prepay(self, amount: float | Decimal, when: date) -> float:
-        """Pay up to amount from the owner's non-reserve bank cash and return the amount applied."""
+    def prepay(self, amount: float | Decimal, when: date, *, payer: "Person | None" = None) -> float:
+        """Pay up to amount from the payer's spendable bank cash (the owner by default)."""
+        payer = self.person if payer is None else payer
+        if payer.model is not self.model:
+            raise ValueError("The prepayment payer must belong to the liability's model")
         if not isfinite(amount) or amount < 0:
             raise ValueError("The prepayment amount must be finite and non-negative")
         requested = Decimal(str(amount)).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
         target = min(float(requested), self.prepay_capacity(when))
         if target <= 0:
             return 0.0
-        undrawn = self.person.deduct_from_bank_accounts(
+        undrawn = payer.deduct_from_bank_accounts(
             target,
             kind=self._prepayment_kind,
             to_account=self,

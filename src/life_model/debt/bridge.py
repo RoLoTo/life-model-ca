@@ -539,7 +539,11 @@ class DatedBridgeLine(HomeEquityLine):
         if getattr(policy, "owner", None) is not self.person or not self._rental_is_active():
             return 0.0
         interest_base = self.drawn_principal + self.capitalized_interest
-        return float((self.eligible_principal + self.eligible_capitalized_interest) / interest_base)
+        return (
+            float((self.eligible_principal + self.eligible_capitalized_interest) / interest_base)
+            if interest_base
+            else 0.0
+        )
 
     def _apply_prepayment(self, target: float, undrawn: float, when: date) -> float:
         """Book interest through the payment date, then apply cash without rewinding accrued-through."""

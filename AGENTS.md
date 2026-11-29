@@ -114,6 +114,10 @@ fixtures use only synthetic names (a test enforces an allowlist).
   owner, usable by both, income split 50/50, passed to the survivor at a death). Constructors take canonical keyword names (`owner=`,
   `*_pct`, `*_annual`) and are keyword-only past the owner; deprecated names are still accepted with a
   `DeprecationWarning` (`life_model/deprecated_names.py`). Library code must use the canonical names.
+- **Cash allocation.** `Person.cash_allocation` (`life_model/cash_allocation.py`) runs after monthly
+  bills at the priority-10 life-event slot. It holds reserves, then funds debt, TFSA or brokerage
+  targets by explicit order or after-tax rate. The policy is mutually exclusive with `SavingsPolicy`.
+  The optional taxable year-end target runs at priority 15. See [the design notes](docs/design.md#cash-flow).
 - **Ontario path.** `OntarioRetirementPolicy` plugs into the same taxpayer and
   ledger. Canadian working income, accounts, FX pooling, housing conversions
   and corporate rules live in the Canadian modules. The regular household spec
@@ -228,7 +232,7 @@ notes go in the git-ignored `CLAUDE.local.md`.
   residency timeline.
 - Silent defaults: `Person` is immortal and files single unless told otherwise; `Spending` and
   `Salary` growth default to 0%; rent rises 5%; investments grow at 7%; cash earns 0% and surplus
-  cash is never invested without a `SavingsPolicy`; every child costs the configured bands on top of
+  cash is never invested without a `SavingsPolicy` or `CashAllocationPolicy`; every child costs the configured bands on top of
   spending; health costs stop with the job (no coverage before Medicare, no Medicare premiums without
   `healthcare`); funeral and final-year medical costs are charged only for a person with a `healthcare`
   block; long-term care is off unless `healthcare.long_term_care`, and an unpaid care cost becomes debt

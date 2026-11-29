@@ -23,7 +23,7 @@ An asset has a value, a growth or depreciation rule, and the liabilities secured
 
 ### `Liability`
 
-A liability has a balance, an interest rate and an after-tax cost that reflects its deductible share. Its interface is `service_month()`, `prepay_capacity(when)`, `prepay(amount, when)` and `payoff_amount(when)`. The lender's prepayment privilege determines capacity, with no lender cap on a credit line up to its payoff amount. Amortizing loans and revolving credit share this interface. A credit line secured by an asset has a credit limit and a link to that asset. Every liability, mortgages included, appears in `Person.liabilities`, and each is serviced exactly once.
+A liability has a balance, an interest rate and an after-tax cost that reflects its deductible share. Its interface is `service_month()`, `prepay_capacity(when)`, `prepay(amount, when, payer=)` and `payoff_amount(when)`. The payer defaults to the borrower and can use their own or joint spendable bank accounts. The lender's prepayment privilege determines capacity, with no lender cap on a credit line up to its payoff amount. Amortizing loans and revolving credit share this interface. A credit line secured by an asset has a credit limit and a link to that asset. Every liability, mortgages included, appears in `Person.liabilities`, and each is serviced exactly once.
 
 ### Accounts
 
@@ -35,7 +35,29 @@ Each person owns collections of assets, liabilities and accounts. Ownership, inc
 
 ## Cash flow
 
-- **Surplus:** after each month's bills, the allocator takes the cash above the tax holdback, the cash floor, an optional buffer of months of spending (default 0) and any reserves. It sends that cash to ordered targets, each with a cap: liabilities up to their prepayment capacity, then tax-advantaged accounts up to their room, then taxable investments. The default order ranks targets by after-tax cost and can be overridden explicitly. Contributions to tax-advantaged accounts keep their start-of-year timing.
+- **Surplus:** `Person.cash_allocation` routes bank cash after the month's bills, at the
+  priority-10 `LifeEvents.post_step` slot used by month-end prepayment events. It runs after
+  earlier dated post-step events and before same-day events in the spec schedule, so a single
+  policy can apply bridge payments before mortgage payments. It allocates cash above the tax
+  holdback, configured floor, buffer and active reserves. The buffer uses the person's monthly base and active recurring category
+  spending. It excludes one-time expenses, housing, debt service and other separately billed
+  costs. Each target takes its fraction of the remaining excess, capped by its transfer limit,
+  the debt's prepayment capacity or the TFSA owner's shared room. Dated reserves include their end
+  date. Target-level reserves protect cash for one target's calculation.
+- **Ranking:** Order the eligible targets by annual percentage rate, highest first, breaking ties
+  by target id. Debt scores are effective interest rate × (1 − deductible share × marginal rate).
+  Revolving balances in grace earn a zero savings rate on their unbilled portion. TFSA uses its
+  expected net growth. Brokerage discounts its expected net growth by
+  `taxable_fraction × marginal rate`, with a default taxable fraction of 0.5. Cash uses the
+  balance-weighted bank APR, discounted by the marginal rate. Only targets at or above cash's rate
+  qualify. The marginal rate is the change in the Ontario draft return's overall tax for $100 of
+  additional ordinary income, using the current year's tax rules and income booked so far. The
+  fallback is 0% without an Ontario return. An explicit order overrides the ranking and cash cutoff.
+- **Year-end sweep:** An optional taxable `year_end` target at priority 15 sizes its December
+  transfer after tax settlement and escalators. It can name a source bank to restrict the
+  transfer. The policy computes its Ontario cash holdback once, before its first active phase
+  in the month. When both phases are active in December, they use the same holdback.
+  Separate dated contribution plans keep their configured timing.
 - **Shortfall:** a shortfall is drawn through the household withdrawal waterfall.
 - **Dated one-off actions** remain explicit events, for example repaying a bridge loan on a date or making a scheduled prepayment. Don't use events for standing surplus behaviour.
 
@@ -54,10 +76,10 @@ The code doesn't follow these principles yet in the following ways. Remove an en
 - `Person.liabilities` omits unpaid bills carried in `person.debt` and accrued `TaxDue`. `outstanding_debt_balance` still reads mortgages through `self.homes`.
 - Month-end `prepay_surplus` events still target `Mortgage` and `DatedBridgeLine` separately.
 - `HomeEquityLine` and `DatedBridgeLine` each implement `sale_payoff_amount`, and `Home.sell` reads `mortgage.principal` directly. The `Asset` sale path should use `payoff_amount` for all secured liabilities.
-- `rate_pct` reports the APR even on balances in an interest-free grace period. `deductible_share` duplicates eligibility rules from the tax code.
+- `deductible_share` duplicates eligibility rules from the tax code.
 - There's no `Asset` base. `Home` holds a single mortgage. Collateral is linked separately on `HomeEquityLine.secured_by` and on the bridge's `home` and `rental_home`.
 - `CarLoan` has no vehicle asset behind it.
-- `SavingsPolicy` sweeps only into one target within a year window, and there's no allocator.
+- `SavingsPolicy` still sweeps into one target within a year window. It and the month-end surplus prepayment events remain available alongside `CashAllocationPolicy`.
 - `OntarioRetirementPolicy` supports one taxpayer.
 
 ## Decision log

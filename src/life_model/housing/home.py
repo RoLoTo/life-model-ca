@@ -1089,6 +1089,10 @@ class Mortgage(Loan):
         self.model.event_log.add(event)
 
     @property
+    def allocation_id(self) -> str | None:
+        return getattr(getattr(self, "home", None), "spec_id", None) or super().allocation_id
+
+    @property
     def deductible_share(self) -> float:
         if self.principal <= 0:
             return 0.0

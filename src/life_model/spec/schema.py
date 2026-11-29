@@ -3111,6 +3111,109 @@ class SavingsPolicy(SpecModel):
         return self
 
 
+_AllocationFraction = Annotated[Decimal, Field(ge=0, le=1)]
+_AllocationMonth = Annotated[int, Field(ge=1, le=12)]
+_AllocationMoney = Annotated[float, Field(ge=0, allow_inf_nan=False)]
+
+
+class CashAllocationReserve(SpecModel):
+    """An earmark held through the stated date, across the policy or for a single target."""
+
+    until: date = spec_field(description="Last date the reserve applies, inclusive.")
+    amount: _AllocationMoney = spec_field(0.0, description="Fixed amount to retain.", unit="currency")
+    start: date | None = spec_field(None, description="First date the reserve applies, inclusive.")
+    months: list[_AllocationMonth] | None = spec_field(
+        None, description="Calendar months when this reserve applies (1–12). Omit for every month."
+    )
+    rrsp_fraction: _AllocationFraction = spec_field(
+        Decimal(0),
+        description="Additional fraction of that tax year's planned RRSP contribution to retain.",
+        unit="fraction",
+    )
+
+    @model_validator(mode="after")
+    def _date_order(self) -> "CashAllocationReserve":
+        if self.start is not None and self.start > self.until:
+            raise ValueError("A reserve cannot end before it starts")
+        return self
+
+
+class CashAllocationTarget(SpecModel):
+    """An optional prepayment or account contribution, sized against cash remaining at its turn."""
+
+    id: Identifier = spec_field(
+        description="Id of a debt, a home with a mortgage, an owned TFSA or brokerage, or a year-end bank destination."
+    )
+    start: date | None = spec_field(None, description="First eligible month-end date, inclusive.")
+    end: date | None = spec_field(None, description="Last eligible month-end date, inclusive.")
+    months: list[_AllocationMonth] | None = spec_field(
+        None, description="Calendar months eligible for funding (1–12). Omit for every month."
+    )
+    cash_fraction: _AllocationFraction = spec_field(
+        Decimal(1), description="Share of cash still available at this target's turn.", unit="fraction"
+    )
+    amount_cap: _AllocationMoney | None = spec_field(
+        None, description="Maximum transfer per execution.", unit="currency"
+    )
+    reserves: list[CashAllocationReserve] = spec_field(
+        default_factory=list, description="Additional earmarks applied only to this target."
+    )
+    taxable_fraction: Annotated[float, Field(ge=0, le=1)] = spec_field(
+        0.5, description="Estimated taxable fraction of a brokerage's investment return.", unit="fraction"
+    )
+    timing: Literal["month_end", "year_end"] = spec_field(
+        "month_end", description="Use year_end for a taxable sweep after December tax settlement and escalators."
+    )
+    source_bank: Identifier | None = spec_field(
+        None, description="Optional owned spendable bank account funding a year_end sweep."
+    )
+
+    @model_validator(mode="after")
+    def _date_and_source(self) -> "CashAllocationTarget":
+        if self.start is not None and self.end is not None and self.start > self.end:
+            raise ValueError("A target cannot end before it starts")
+        if self.source_bank is not None and (self.timing != "year_end" or self.source_bank == self.id):
+            raise ValueError("A source bank is only used for a year_end sweep to a different account")
+        return self
+
+
+class CashAllocationPolicy(SpecModel):
+    """Allocate spendable bank cash after monthly bills, keeping tax, cash and contribution reserves."""
+
+    CORE_CLASS = "CashAllocationPolicy"
+
+    order: Literal["after_tax_cost"] | list[Identifier] = spec_field(
+        "after_tax_cost", description="Rank by after-tax rate with cash as a cutoff, or give each target id in order."
+    )
+    targets: list[CashAllocationTarget] | None = spec_field(
+        None, description="Configured targets. Omit to target all of this person's liabilities."
+    )
+    cash_floor: _AllocationMoney = spec_field(0.0, description="Cash to keep before funding targets.", unit="currency")
+    buffer_months: Annotated[float, Field(ge=0, allow_inf_nan=False)] = spec_field(
+        0.0,
+        description="Keep this many months of the person's base and active recurring category spending.",
+        unit="months",
+    )
+    reserve_ontario_tax: bool = spec_field(False, description="Retain a single estimate of Ontario income tax owed.")
+    reserve_rrsp_fraction: _AllocationFraction = spec_field(
+        Decimal(0),
+        description="Fraction of the current tax year's planned RRSP contribution to retain.",
+        unit="fraction",
+    )
+    reserves: list[CashAllocationReserve] = spec_field(
+        default_factory=list, description="Dated earmarks protecting cash across all targets."
+    )
+
+    @model_validator(mode="after")
+    def _target_order(self) -> "CashAllocationPolicy":
+        ids = [target.id for target in self.targets or ()]
+        if len(set(ids)) != len(ids):
+            raise ValueError("Cash allocation target ids must be unique")
+        if isinstance(self.order, list) and (self.targets is None or sorted(self.order) != sorted(ids)):
+            raise ValueError("An explicit cash allocation order must list each configured target id once")
+        return self
+
+
 class RothConversion(SpecModel):
     """A standing Roth conversion every December before the year's taxes."""
 
@@ -3335,6 +3438,9 @@ class Person(SpecModel):
     )
     savings_policy: SavingsPolicy | None = spec_field(
         None, description="Surplus sweep above a cash floor (person.savings_policy).", core="SavingsPolicy"
+    )
+    cash_allocation: CashAllocationPolicy | None = spec_field(
+        None, description="Standing allocation of cash after bills. Mutually exclusive with savings_policy."
     )
     roth_conversion: RothConversion | None = spec_field(
         None,
