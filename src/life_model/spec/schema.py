@@ -3440,7 +3440,9 @@ class Person(SpecModel):
         None, description="Surplus sweep above a cash floor (person.savings_policy).", core="SavingsPolicy"
     )
     cash_allocation: CashAllocationPolicy | None = spec_field(
-        None, description="Standing allocation of cash after bills. Mutually exclusive with savings_policy."
+        None,
+        description="Standing allocation of cash after bills. Mutually exclusive with savings_policy.",
+        core="Person.cash_allocation",
     )
     roth_conversion: RothConversion | None = spec_field(
         None,

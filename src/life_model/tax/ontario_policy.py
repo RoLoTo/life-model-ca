@@ -638,7 +638,7 @@ class OntarioRetirementPolicy:
         return inputs.calculate(self.rrsp_deductions.get(self.owner.model.year, D(0)))
 
     def _tax_inputs(
-        self, unit, additional_income=0, additional_preferential=0, additional_short_term=0
+        self, unit, additional_income=0, additional_preferential=0, additional_short_term=0, *, facts=None
     ) -> OntarioTaxInputs:
         if unit.members != [self.owner] or additional_preferential or additional_short_term:
             raise ValueError("This Ontario policy requires one taxpayer and Canadian income facts")
@@ -669,7 +669,7 @@ class OntarioRetirementPolicy:
                 if account.kind == "RRIF":
                     eligible += D(str(proposed))
                 remaining -= proposed
-        facts = self.working_income(year)
+        facts = self.working_income(year) if facts is None else facts
         employment = facts["salary"] + facts["option_benefit"]
         gross += facts.get("reported_interest", D(0)) + facts.get("ei_benefits", D(0))
         gross += facts.get("rental_net_income", D(0)) + facts.get("foreign_dividends", D(0))
@@ -709,35 +709,65 @@ class OntarioRetirementPolicy:
     def _draft_return(self, unit) -> OntarioReturn:
         owner = self.owner
         year = owner.model.year
-        inputs = self._tax_inputs(unit)
+        facts = self.working_income(year)
+        inputs = self._tax_inputs(unit, facts=facts)
         tax = inputs.calculate(self.rrsp_deductions.get(year, D(0)))
         withheld = D(str(payments_of(owner, year).withheld_total))
         withheld += sum(item.withheld for (y, _), item in self.employment.items() if y == year)
         withheld += sum(amount for (y, _), (_, amount, _) in self.exercises.items() if y == year)
         withheld += sum(item.withheld for (y, _), item in self.statements.items() if y == year)
         withheld += sum(amount for (y, _), (_, _, amount) in self.pensions.items() if y == year)
-        return OntarioReturn(
-            year, owner.name, self.settlement_dates[year], tax, money(withheld), self.working_income(year), inputs
-        )
+        return OntarioReturn(year, owner.name, self.settlement_dates[year], tax, money(withheld), facts, inputs)
 
-    def projected_marginal_rate(self) -> float:
-        """Change in the current year's draft tax per dollar of additional ordinary income."""
+    def allocation_draft_return(self) -> OntarioReturn:
+        """Read the current draft return as of this month's bills."""
         from ..people.tax_unit import TaxUnit
 
-        inputs = self._tax_inputs(TaxUnit.for_member(self.owner))
-        deduction = self.rrsp_deductions.get(self.owner.model.year, D(0))
+        return self._draft_return(TaxUnit.for_member(self.owner))
+
+    def projected_marginal_rate(self, *, draft: OntarioReturn | None = None) -> float:
+        """Tax on the next $100 of ordinary income, as a fraction of the increment."""
+        model = self.owner.model
+        year = model.year
+        if year == model.start_year:
+            draft = (self.returns.get(year) or self.allocation_draft_return()) if draft is None else draft
+            inputs = draft.tax_inputs
+            deduction = self.rrsp_deductions.get(year, D(0))
+            base = draft.tax
+            if model.month < 12:
+                scale = D(12) / model.month
+                fields = (
+                    "income",
+                    "eligible_pension",
+                    "option_deduction",
+                    "salary",
+                    "repayable_ei",
+                    "noneligible_dividends",
+                    "eligible_dividends",
+                    "cpp_retirement",
+                    "oas_benefits",
+                    "net_capital_gain",
+                )
+                inputs = replace(inputs, **{name: getattr(inputs, name) * scale for name in fields})
+                base = inputs.calculate(deduction)
+        else:
+            settled = self.returns.get(year - 1)
+            if settled is None:
+                return 0.0
+            inputs = settled.tax_inputs
+            deduction = self.rrsp_deductions.get(year - 1, D(0))
+            base = settled.tax
         increment = D(100)
         with_interest = replace(inputs, income=inputs.income + increment)
-        return float((with_interest.calculate(deduction).total - inputs.calculate(deduction).total) / increment)
+        return float((with_interest.calculate(deduction).total - base.total) / increment)
 
-    def cash_reserve_for_tax(self) -> Decimal:
+    def cash_reserve_for_tax(self, *, draft: OntarioReturn | None = None) -> Decimal:
         """Payables to retain before making an optional principal payment from settled cash."""
-        from ..people.tax_unit import TaxUnit
-
         year = self.owner.model.year
         outstanding = sum((max(_ZERO, entry.balance - entry.amount_settled) for entry in self.tax_settlements()), _ZERO)
         if year not in self.returns:
-            outstanding += max(_ZERO, self._draft_return(TaxUnit.for_member(self.owner)).balance)
+            draft = self.allocation_draft_return() if draft is None else draft
+            outstanding += max(_ZERO, draft.balance)
         return outstanding
 
     def settle_year(self, unit) -> None:

@@ -609,15 +609,20 @@ class Investment(FinancialAccount, ABC):
     def growth_rate(self) -> float:
         """Annual growth rate (percent): the explicit override if set, else the economy's return (the
         target allocation's blend), net of the expense ratio."""
+        return self._net_growth_rate(self.model.economy.rate)
+
+    @property
+    def expected_growth_rate(self) -> float:
+        """Expected annual net return (percent) for allocation decisions."""
+        return self._net_growth_rate(self.model.economy.expected_rate)
+
+    def _net_growth_rate(self, rate) -> float:
         if self._growth_rate_override is not None:
             return self._growth_rate_override - self.expense_ratio_pct
-        economy = self.model.economy
         if self.allocation is not None:
-            gross = sum(
-                w * economy.rate(self._ASSET_CLASS_RATES[c], self.model.year) for c, w in self.allocation.items()
-            )
+            gross = sum(w * rate(self._ASSET_CLASS_RATES[c], self.model.year) for c, w in self.allocation.items())
         else:
-            gross = economy.rate(self._ASSET_CLASS_RATES[self.asset_class], self.model.year)
+            gross = rate(self._ASSET_CLASS_RATES[self.asset_class], self.model.year)
         return gross - self.expense_ratio_pct
 
     @growth_rate.setter

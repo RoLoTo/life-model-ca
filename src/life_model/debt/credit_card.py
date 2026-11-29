@@ -191,7 +191,9 @@ class RevolvingDebt(Liability):
 
     @property
     def effective_rate_pct(self) -> float:
-        return self.rate_pct * (self._interest_bearing_balance / self.balance) if self.balance > 0 else 0.0
+        if self.balance <= 0:
+            return 0.0
+        return super().effective_rate_pct * (self._interest_bearing_balance / self.balance)
 
     def get_interest_amount(self, period: str = "month") -> float:
         """Interest accrued on the current balance for one period (monthly default); this month's new

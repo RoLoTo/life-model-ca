@@ -35,29 +35,34 @@ Each person owns collections of assets, liabilities and accounts. Ownership, inc
 
 ## Cash flow
 
-- **Surplus:** `Person.cash_allocation` routes bank cash after the month's bills, at the
-  priority-10 `LifeEvents.post_step` slot used by month-end prepayment events. It runs after
-  earlier dated post-step events and before same-day events in the spec schedule, so a single
-  policy can apply bridge payments before mortgage payments. It allocates cash above the tax
-  holdback, configured floor, buffer and active reserves. The buffer uses the person's monthly base and active recurring category
-  spending. It excludes one-time expenses, housing, debt service and other separately billed
-  costs. Each target takes its fraction of the remaining excess, capped by its transfer limit,
-  the debt's prepayment capacity or the TFSA owner's shared room. Dated reserves include their end
-  date. Target-level reserves protect cash for one target's calculation.
-- **Ranking:** Order the eligible targets by annual percentage rate, highest first, breaking ties
-  by target id. Debt scores are effective interest rate × (1 − deductible share × marginal rate).
-  Revolving balances in grace earn a zero savings rate on their unbilled portion. TFSA uses its
-  expected net growth. Brokerage discounts its expected net growth by
-  `taxable_fraction × marginal rate`, with a default taxable fraction of 0.5. Cash uses the
-  balance-weighted bank APR, discounted by the marginal rate. Only targets at or above cash's rate
-  qualify. The marginal rate is the change in the Ontario draft return's overall tax for $100 of
-  additional ordinary income, using the current year's tax rules and income booked so far. The
-  fallback is 0% without an Ontario return. An explicit order overrides the ranking and cash cutoff.
+- **Surplus:** `Person.cash_allocation` uses the priority-10 `LifeEvents.post_step` slot after
+  the month's bills. It runs after earlier-dated post-step events and before last-day events in
+  the spec schedule. It allocates cash above tax, the floor, the spending buffer and active
+  reserves. Ontario tax is reserved when requested. Other households retain the same unpaid-tax
+  share as the month-end prepayment events. The policy estimates tax only when an active target
+  has capacity and cash available before the holdback. The buffer uses monthly base and active
+  recurring category spending, excluding one-time expenses and separately billed costs such as
+  housing and debt service. Each target takes its fraction of the cash still available at its
+  turn, limited by the transfer cap, the debt's prepayment capacity or the TFSA owner's shared
+  room. Dated reserves include their end date. Target-level reserves apply at that target's turn.
+- **Ranking:** Compare expected effective annual rates, highest first, with ties broken by
+  target id. Economy-driven rates use configured values, including the configured mean in
+  stochastic runs. TFSA uses its expected net growth. Brokerage discounts expected net growth
+  by `taxable_fraction × marginal rate` with a default taxable fraction of 0.5. Cash uses the
+  balance-weighted expected bank APY discounted by the marginal rate. A target must meet that
+  cash rate. Debt scores use effective annual interest × (1 − deductible share × marginal rate).
+  Monthly APRs compound monthly. Actual/365 bridge rates use calendar days, with monthly
+  compounding for monthly billing or capitalization and simple annual accrual otherwise.
+  The interest-free portion of a revolving balance contributes zero to its rate.
+  In Ontario the policy fixes the marginal rate at the first fundable decision of each calendar
+  year. It measures the tax change from $100 of ordinary income on the previous year's settled
+  return. In the opening year it scales income booked on the current draft return by 12 divided
+  by the calendar month, holding tax rules and booked deductions fixed. The fallback outside
+  Ontario is 0%. An explicit order overrides rate ranking and the cash cutoff.
 - **Year-end sweep:** An optional taxable `year_end` target at priority 15 sizes its December
-  transfer after tax settlement and escalators. It can name a source bank to restrict the
-  transfer. The policy computes its Ontario cash holdback once, before its first active phase
-  in the month. When both phases are active in December, they use the same holdback.
-  Separate dated contribution plans keep their configured timing.
+  transfer after tax settlement and escalators. It can name a source bank. December's phases
+  share the holdback computed before the first fundable phase. Separately dated contribution
+  plans keep their configured timing.
 - **Shortfall:** a shortfall is drawn through the household withdrawal waterfall.
 - **Dated one-off actions** remain explicit events, for example repaying a bridge loan on a date or making a scheduled prepayment. Don't use events for standing surplus behaviour.
 

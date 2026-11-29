@@ -1115,10 +1115,12 @@ class Mortgage(Loan):
         before = self.principal
         paid = super()._apply_prepayment(target, undrawn, when)
         self._reduce_rental_eligible_principal(before, self.principal)
-        self.person.stat_housing_costs = snap_money(self.person.stat_housing_costs + paid)
         if self.prepayment_privilege is not None:
             self.prepayment_privilege.record(when, Decimal(str(snap_money(paid))))
         return paid
+
+    def _record_prepayment(self, paid: float, payer: Person) -> None:
+        payer.stat_housing_costs = snap_money(payer.stat_housing_costs + paid)
 
     def prepay_surplus(
         self, when: date, *, cash_fraction: float = 1.0, cash_floor: float = 0.0, tax_holdback: float | None = None

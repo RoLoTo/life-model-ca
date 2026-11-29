@@ -8,7 +8,7 @@
 from calendar import monthrange
 from datetime import date
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
-from math import isfinite
+from math import isfinite, prod
 from typing import TYPE_CHECKING, Literal
 
 from ..canada import funding
@@ -532,6 +532,16 @@ class DatedBridgeLine(HomeEquityLine):
             defer_until_next_month=True,
         )
         self._apply_payment(target, when=when)
+
+    @property
+    def effective_rate_pct(self) -> float:
+        """Annualize actual/365 interest using the calendar and the line's payment convention."""
+        year = self.model.year
+        daily = self.rate_pct / 36500
+        days = [monthrange(year, month)[1] for month in range(1, 13)]
+        if self.interest_mode == "simple":
+            return self.rate_pct * (sum(days) / 365)
+        return 100 * (prod(1 + daily * count for count in days) - 1)
 
     @property
     def deductible_share(self) -> float:

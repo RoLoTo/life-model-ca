@@ -1168,8 +1168,8 @@ class _SpecChecker:
         assert policy is not None
         if person.savings_policy is not None:
             self.error(path, "use either cash_allocation or savings_policy for a person")
-        if policy.reserve_ontario_tax and self.spec.meta.ontario_retirement_tax is None:
-            self.error(f"{path}.reserve_ontario_tax", "requires the Ontario return policy")
+        if policy.reserve_ontario_tax and (self.spec.meta.ontario_retirement_tax is None or len(self.spec.people) != 1):
+            self.error(f"{path}.reserve_ontario_tax", "requires the owner's single-taxpayer Ontario return policy")
         liability_ids = cash_allocation_liability_ids(self.spec.people, self.spec.events)
         opening_accounts = {account.id: account for account in person.accounts if account.id is not None}
         for index, target in enumerate(policy.targets or ()):
@@ -1570,6 +1570,15 @@ class _SpecChecker:
         for i, event in enumerate(self.spec.events):
             path = f"events[{i}]"
             self.check_person_ref(event.person, f"{path}.person")
+            if isinstance(event, (s.MortgagePrepaymentEvent, s.BridgePrepaymentEvent)):
+                payer = self.people.get(event.person)
+                if payer is not None and payer.cash_allocation is not None:
+                    self.warn(
+                        path,
+                        "cash_allocation and a month-end prepayment event can both allocate this person's surplus",
+                        "use either a standing allocation target or the event for this payment",
+                        "cash_allocation_prepayment_overlap",
+                    )
             if event.at.person is not None:
                 self.check_person_ref(event.at.person, f"{path}.at.person")
             if event.at.day is not None and isinstance(event, s.ClaimSocialSecurityEvent | s.DieEvent):

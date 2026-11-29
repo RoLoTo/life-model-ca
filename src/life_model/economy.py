@@ -189,14 +189,9 @@ class EconomyModel(LifeModelAgent):
             annual[name] = compound_months(months) if listed else year_rate
         return monthly, annual
 
-    def _stochastic_year(self) -> dict[str, list[float]]:
+    def _stochastic_parameters(self) -> dict[str, tuple[float, float]]:
         s = self.config.stochastic
-        phi = dict(s.autocorrelation)
-        for name in phi:
-            if name not in RATE_NAMES:
-                raise ValueError(f"Unknown autocorrelation rate {name!r}; expected one of {RATE_NAMES}")
-        sqrt12 = math.sqrt(12)
-        params = {
+        return {
             "inflation": (s.inflation_mean, s.inflation_vol),
             "wage_growth": (s.wage_growth_mean, s.wage_growth_vol),
             "equity_return": (s.equity_mean, s.equity_vol),
@@ -204,6 +199,15 @@ class EconomyModel(LifeModelAgent):
             "cash_yield": (s.cash_yield_mean, s.cash_yield_vol),
             "home_appreciation": (s.home_appreciation_mean, s.home_appreciation_vol),
         }
+
+    def _stochastic_year(self) -> dict[str, list[float]]:
+        s = self.config.stochastic
+        phi = dict(s.autocorrelation)
+        for name in phi:
+            if name not in RATE_NAMES:
+                raise ValueError(f"Unknown autocorrelation rate {name!r}; expected one of {RATE_NAMES}")
+        sqrt12 = math.sqrt(12)
+        params = self._stochastic_parameters()
         monthly: dict[str, list[float]] = {name: [] for name in RATE_NAMES}
         for _month in range(12):
             # Correlated equity/bond/inflation shocks via a Cholesky factor of the correlation matrix,
@@ -269,6 +273,16 @@ class EconomyModel(LifeModelAgent):
             raise ValueError(f"Unknown economy rate {name!r}; expected one of {RATE_NAMES}")
         year = self.model.year if year is None else year
         return self._ensure_year(year)[name]
+
+    def expected_rate(self, name: str, year: int | None = None) -> float:
+        """Configured annual rate, using the mean in stochastic mode without drawing returns."""
+        if name not in RATE_NAMES:
+            raise ValueError(f"Unknown economy rate {name!r}; expected one of {RATE_NAMES}")
+        if self.config.mode == "stochastic":
+            return self._stochastic_parameters()[name][0]
+        if self.config.mode == "path":
+            return self._path_rates(self.model.year if year is None else year)[1][name]
+        return self._fixed_rates()[name]
 
     def monthly_rate(self, name: str, year: int | None = None, month: int | None = None) -> float:
         """Return the ``name`` rate (percent) for one month (defaults to the model's current month):

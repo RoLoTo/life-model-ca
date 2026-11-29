@@ -12,7 +12,7 @@ from math import isfinite
 from typing import TYPE_CHECKING
 
 from ..ledger import FlowKind
-from ..model import LifeModelAgent
+from ..model import LifeModelAgent, compound_interest
 
 if TYPE_CHECKING:
     from ..people.person import Person
@@ -38,8 +38,8 @@ class Liability(LifeModelAgent, ABC):
 
     @property
     def effective_rate_pct(self) -> float:
-        """Annual interest rate on the booked balance, accounting for interest-free amounts."""
-        return self.rate_pct
+        """Effective annual interest rate in percent on the monthly servicing basis."""
+        return compound_interest(100, self.rate_pct, 12)
 
     @property
     def allocation_id(self) -> str | None:
@@ -77,7 +77,12 @@ class Liability(LifeModelAgent, ABC):
             cause=self._prepayment_cause.format(when=when),
             include_reserve=False,
         )
-        return self._apply_prepayment(target, undrawn, when)
+        paid = self._apply_prepayment(target, undrawn, when)
+        self._record_prepayment(paid, payer)
+        return paid
+
+    def _record_prepayment(self, paid: float, payer: "Person") -> None:
+        """Attribute cash-payment statistics to the person who funded the payment."""
 
     @abstractmethod
     def _apply_prepayment(self, target: float, undrawn: float, when: date) -> float:

@@ -1,9 +1,13 @@
 """Month-end allocation through the household and direct liability APIs."""
 
 import unittest
+from copy import deepcopy
+from dataclasses import replace
 from datetime import date
+from decimal import Decimal
 from unittest.mock import patch
 
+from ..checks import assert_conservation
 from ..debt.credit_card import CreditCard
 from ..lifeevents import LifeEvent
 from ..model import EventKind
@@ -28,6 +32,18 @@ def inputs(**policy):
     return raw
 
 
+def ontario(raw):
+    raw["meta"]["ontario_retirement_tax"] = {"province": "ON", "settlement_dates": {2026: "2027-04-30"}}
+    return raw
+
+
+def without_tfsa(raw):
+    for person in raw["people"]:
+        person["accounts"] = [account for account in person.get("accounts", []) if account["kind"] != "tfsa"]
+        person.pop("tfsa_room", None)
+    return raw
+
+
 def build(raw):
     built = build_household(spec_of(raw), config=fixture_config())
     built.model.checks = "strict"
@@ -40,7 +56,7 @@ def allocations(built):
 
 class TestCashAllocation(unittest.TestCase):
     def test_explicit_order_spills_past_privilege_and_tfsa_room(self):
-        built = build(inputs(order=["home", "tfsa", "invest"], cash_floor=80000))
+        built = build(ontario(inputs(order=["home", "tfsa", "invest"], cash_floor=80000)))
         built.model.step()
         self.assertEqual(built.items["home"].mortgage.principal, 109000)
         self.assertEqual(built.items["tfsa"].balance, 1500)
@@ -48,6 +64,7 @@ class TestCashAllocation(unittest.TestCase):
         self.assertEqual(built.items["bank"].balance, 80000)
         self.assertEqual(built.items["reserve"].balance, 20000)
         self.assertEqual(allocations(built)[0].amount, 19000)
+        assert_conservation(built.model, monthly=True)
 
     def test_after_tax_order_and_cash_cutoff(self):
         raw = inputs(cash_floor=98000, targets=[{"id": "invest"}, {"id": "home"}, {"id": "bridge"}, {"id": "tfsa"}])
@@ -64,7 +81,7 @@ class TestCashAllocation(unittest.TestCase):
                 "accrued_through": "2026-01-01",
             }
         ]
-        built = build(raw)
+        built = build(ontario(raw))
         built.model.step()
         self.assertEqual(built.items["tfsa"].balance, 1250)
         self.assertEqual(built.items["invest"].balance, 0)
@@ -73,9 +90,9 @@ class TestCashAllocation(unittest.TestCase):
         self.assertEqual([target["reason"] for target in targets[2:]], ["below_cash", "below_cash"])
 
     def test_grace_balance_has_zero_effective_cost(self):
-        raw = inputs()
+        raw = inputs(targets=None)
         raw["people"][0]["accounts"][0]["interest_pct"] = 1
-        built = build(raw)
+        built = build(without_tfsa(raw))
         owner = built.people["alex"]
         owner.cash_allocation = type(owner.cash_allocation)()
         card = CreditCard(owner, name="Card", credit_limit=2000, rate_pct=20)
@@ -119,7 +136,7 @@ class TestCashAllocation(unittest.TestCase):
                 "convert_at_maturity": False,
             }
         )
-        built = build(raw)
+        built = build(ontario(raw))
         built.model.step()
         event = allocations(built)[0]
         self.assertEqual(event.details["surplus"], 85000)
@@ -160,7 +177,7 @@ class TestCashAllocation(unittest.TestCase):
                 "at": {"year": 2026, "month": 2, "day": 28},
             }
         ]
-        built = build(raw)
+        built = build(without_tfsa(raw))
         built.model.step()
         built.model.step()
         self.assertEqual(built.items["invest"].balance, 198000)
@@ -181,13 +198,17 @@ class TestCashAllocation(unittest.TestCase):
                 "accounts": [{"kind": "bank", "balance": 5000}],
             }
         )
-        built = build(raw)
+        built = build(without_tfsa(raw))
         policy = spec_from_model(built.model).people[0].cash_allocation
         self.assertEqual(policy, spec_of(raw).people[0].cash_allocation)
         home = built.items["home"]
         payer = built.people["alex"]
         self.assertEqual(home.mortgage.prepay(100, date(2026, 1, 1), payer=payer), 100)
+        self.assertEqual(payer.stat_housing_costs, 100)
+        self.assertEqual(home.person.stat_housing_costs, 0)
         built.model.step()
+        self.assertEqual(payer.stat_housing_costs, 500)
+        self.assertEqual(home.person.stat_housing_costs, 1000)
         self.assertEqual(payer.usable_bank_balance, 99500)
         self.assertEqual(home.person.usable_bank_balance, 4000)
         self.assertEqual(home.mortgage.principal, 118500)
@@ -232,7 +253,7 @@ class TestCashAllocation(unittest.TestCase):
         with patch.object(built.model.income_tax_policy, "projected_marginal_rate", return_value=0.4):
             built.model.step()
         (event,) = allocations(built)
-        self.assertAlmostEqual(event.details["cash_rate_pct"], 2.4)
+        self.assertAlmostEqual(event.details["cash_rate_pct"], 0.6 * built.items["bank"].expected_annual_yield_pct)
         self.assertEqual(event.details["targets"][0]["rate_pct"], 6)
         self.assertEqual(event.details["targets"][1]["rate_pct"], 4)
 
@@ -284,7 +305,7 @@ class TestCashAllocation(unittest.TestCase):
             }
         )
         raw["relationships"] = {"marriages": [{"spouses": ["alex", "sam"]}]}
-        built = build(raw)
+        built = build(without_tfsa(raw))
         built.model.step()
         self.assertEqual(built.items["joint"].balance, 3900)
         self.assertEqual(allocations(built)[0].amount, 100)
@@ -296,3 +317,245 @@ class TestCashAllocation(unittest.TestCase):
         raw["people"][0]["savings_policy"] = {"cash_floor": 0, "sweep_to": "invest"}
         findings = validate_spec(raw)
         self.assertTrue(any("savings_policy" in finding.message for finding in findings if finding.level == "error"))
+
+    def test_us_tax_holdback_matches_legacy_lump_sum_prepayment(self):
+        from .test_mortgage_prepayment import taxable_prepayment_inputs
+
+        raw = taxable_prepayment_inputs(6, 30)
+        raw["meta"]["end_year"] = 2026
+        legacy = build(raw)
+        raw["events"] = []
+        raw["people"][0]["cash_allocation"] = {"order": ["home"], "targets": [{"id": "home", "months": [6]}]}
+        built = build(raw)
+        for candidate in (legacy, built):
+            candidate.model.run()
+        (prepay,) = legacy.model.event_log.of_kind(EventKind.MORTGAGE_PREPAYMENT)
+        (allocated,) = [event for event in allocations(built) if event.amount]
+        self.assertEqual(prepay.amount, 15440)
+        self.assertEqual(allocated.amount, prepay.amount)
+        self.assertEqual(allocated.details["tax_holdback"], prepay.details["tax_holdback"])
+        self.assertEqual(built.items["bank"].balance, legacy.items["bank"].balance)
+
+    def test_stochastic_rank_uses_expected_apy(self):
+        raw = inputs(targets=[{"id": "invest", "amount_cap": 500}])
+        person = raw["people"][0]
+        person["accounts"] = [a for a in person["accounts"] if a["kind"] != "tfsa"]
+        del person["tfsa_room"]
+        person["accounts"][0]["interest_pct"] = "economy"
+        person["accounts"][-1]["growth_pct"] = "economy"
+        raw["meta"]["seed"] = 3
+        raw["economy"] = {
+            "mode": "stochastic",
+            "stochastic": {"equity_mean_pct": 4, "equity_vol_pct": 30, "cash_yield_mean_pct": 3},
+        }
+        built = build(raw)
+        built.model.step()
+        (event,) = allocations(built)
+        self.assertNotAlmostEqual(built.model.economy.equity_return(2026), 4)
+        self.assertEqual(event.details["targets"][0]["rate_pct"], 4)
+        self.assertAlmostEqual(event.details["cash_rate_pct"], 100 * ((1 + 0.03 / 12) ** 12 - 1))
+        self.assertEqual(event.amount, 500)
+
+    def test_direct_explicit_order_requires_matching_target_ids(self):
+        from ..cash_allocation import CashAllocationPolicy, CashAllocationTarget
+
+        with self.assertRaisesRegex(ValueError, "explicit cash allocation order"):
+            CashAllocationPolicy(order=["missing"])
+        with self.assertRaisesRegex(ValueError, "explicit cash allocation order"):
+            CashAllocationPolicy(order=["missing"], targets=[CashAllocationTarget(id="home")])
+
+    def test_deductible_mortgage_uses_one_real_marginal_rate_per_year(self):
+        raw = ontario(
+            inputs(
+                cash_floor=1_800_000,
+                reserve_ontario_tax=True,
+                targets=[{"id": "home", "amount_cap": 100}, {"id": "invest", "taxable_fraction": 0, "amount_cap": 100}],
+            )
+        )
+        raw["meta"]["end_year"] = 2027
+        raw["meta"]["ontario_retirement_tax"]["settlement_dates"][2027] = "2028-04-30"
+        person = raw["people"][0]
+        person["tfsa_room"]["annual_limits"][2027] = 7000
+        person["accounts"][0].update(balance=2_000_000, interest_pct=4)
+        person["housing"][0]["mortgage"]["rate_pct"] = 6
+        raw["events"] = [
+            {
+                "action": "convert_home_to_ontario_rental",
+                "person": "alex",
+                "home": "home",
+                "at": {"year": 2026, "month": 1, "day": 1},
+                "market_value": 200000,
+                "monthly_rent": 1000,
+                "monthly_operating_cost": 0,
+                "eligible_interest_fraction": 1,
+                "full_preconversion_designation": True,
+            }
+        ]
+        built = build(raw)
+        tax = built.model.income_tax_policy
+        with patch.object(tax, "_tax_inputs", wraps=tax._tax_inputs) as tax_inputs:
+            built.model.step()
+        self.assertEqual(tax_inputs.call_count, 1)
+        first = allocations(built)[0].details
+        mortgage = built.items["home"].mortgage
+        rate = first["marginal_rate"]
+        self.assertGreater(rate, 0.2)
+        self.assertGreater(mortgage.effective_rate_pct, 5)
+        self.assertEqual([t["id"] for t in first["targets"]], ["invest", "home"])
+        self.assertAlmostEqual(first["targets"][1]["rate_pct"], mortgage.effective_rate_pct * (1 - rate))
+        for _ in range(11):
+            built.model.step()
+        self.assertEqual({e.details["marginal_rate"] for e in allocations(built)}, {rate})
+        settled = tax.returns[2026]
+        incremental = replace(settled.tax_inputs, income=settled.tax_inputs.income + 100).calculate(Decimal(0))
+        built.model.step()
+        self.assertEqual(
+            allocations(built)[-1].details["marginal_rate"], float((incremental.total - settled.tax.total) / 100)
+        )
+        assert_conservation(built.model, monthly=True)
+
+    def test_december_targets_share_one_holdback(self):
+        raw = ontario(
+            inputs(
+                order=["home", "invest"],
+                cash_floor=10000,
+                reserve_ontario_tax=True,
+                targets=[
+                    {"id": "home", "amount_cap": 100},
+                    {"id": "invest", "timing": "year_end", "source_bank": "bank"},
+                ],
+            )
+        )
+        raw["meta"]["start"] = "2026-12"
+        raw["people"][0]["accounts"][0].update(interest_pct=5, balance=5_000_000)
+        built = build(raw)
+        with patch.object(built.model.income_tax_policy, "cash_reserve_for_tax", side_effect=[2599.25]) as holdback:
+            built.model.step()
+        holdback.assert_called_once_with()
+        (event,) = allocations(built)
+        self.assertEqual(event.details["tax_holdback_phase"], "month_end")
+        self.assertEqual(event.details["tax_holdback"], 2599.25)
+        self.assertEqual(built.items["bank"].balance, 12599.25)
+        self.assertEqual([t["id"] for t in event.details["targets"]], ["home", "invest"])
+        self.assertEqual(event.details["targets"][0]["amount"], 100)
+
+    def test_same_day_bridge_then_mortgage_matches_sorted_legacy_events(self):
+        raw = ontario(
+            inputs(
+                order=["bridge", "home"],
+                cash_floor=97500,
+                targets=[{"id": "home"}, {"id": "bridge"}],
+            )
+        )
+        raw["people"][0]["debts"] = [
+            {
+                "kind": "bridge_line",
+                "id": "bridge",
+                "name": "Bridge",
+                "credit_limit": 5000,
+                "rate_pct": 0,
+                "drawn_principal": 1000,
+                "accrued_through": "2026-01-01",
+            }
+        ]
+        legacy = deepcopy(raw)
+        del legacy["people"][0]["cash_allocation"]
+        at = {"year": 2026, "month": 1, "day": 31}
+        legacy["events"] = [
+            {"action": "prepay_mortgage", "person": "alex", "home": "home", "at": at, "cash_floor": 97500},
+            {
+                "action": "prepay_bridge",
+                "person": "alex",
+                "bridge": "bridge",
+                "at": at,
+                "cash_floor": 97500,
+                "same_day_order": -5,
+            },
+        ]
+        new, old = build(raw), build(legacy)
+        new.model.step()
+        old.model.step()
+        expected = old.model.event_log.of_kind(EventKind.BRIDGE_PREPAYMENT, EventKind.MORTGAGE_PREPAYMENT)
+        self.assertEqual([e.kind for e in expected], [EventKind.BRIDGE_PREPAYMENT, EventKind.MORTGAGE_PREPAYMENT])
+        self.assertEqual([t["amount"] for t in allocations(new)[0].details["targets"]], [e.amount for e in expected])
+        self.assertEqual(new.items["home"].mortgage.principal, old.items["home"].mortgage.principal)
+        self.assertEqual(new.items["bank"].balance, old.items["bank"].balance)
+
+    def test_survivor_allocates_to_inherited_mortgage(self):
+        raw = without_tfsa(inputs(order=["home"], targets=[{"id": "home", "amount_cap": 500}]))
+        alex = raw["people"][0]
+        alex.update(mortality="fixed_age", death_age=40)
+        raw["people"].append(
+            {
+                "id": "sam",
+                "name": "Sam",
+                "age": 40,
+                "birth": "1986-01",
+                "retirement_age": 65,
+                "accounts": [{"kind": "bank", "id": "sam-bank", "balance": 5000}],
+                "cash_allocation": alex.pop("cash_allocation"),
+            }
+        )
+        raw["relationships"] = {"marriages": [{"spouses": ["alex", "sam"]}]}
+        built = build(raw)
+        built.model.step()
+        home = built.items["home"]
+        self.assertTrue(built.people["alex"].is_deceased)
+        self.assertIs(home.person, built.people["sam"])
+        self.assertEqual(home.mortgage.principal, 118500)
+        self.assertEqual(allocations(built)[0].amount, 500)
+
+    def test_sold_home_cannot_fund_and_snapshot_prunes_its_target(self):
+        raw = ontario(inputs(order=["home"], targets=[{"id": "home"}], reserve_ontario_tax=True))
+        raw["events"] = [
+            {
+                "action": "sell_home",
+                "person": "alex",
+                "home": "home",
+                "selling_cost_pct": 0,
+                "canadian_principal_residence": True,
+                "at": {"year": 2026, "month": 1, "day": 31},
+            }
+        ]
+        built = build(raw)
+        with patch.object(built.model.income_tax_policy, "cash_reserve_for_tax") as holdback:
+            built.model.step()
+        holdback.assert_not_called()
+        (event,) = allocations(built)
+        self.assertEqual(event.amount, 0)
+        self.assertEqual(event.details["targets"][0]["reason"], "unavailable")
+        extracted = spec_from_model(built.model)
+        self.assertEqual(extracted.people[0].cash_allocation.targets, [])
+        self.assertEqual(extracted.people[0].cash_allocation.order, [])
+        self.assertFalse([finding for finding in validate_spec(extracted) if finding.level == "error"])
+
+    def test_overlapping_prepayment_warns_and_ontario_reserve_requires_owner(self):
+        raw = ontario(inputs(order=["home"], targets=[{"id": "home"}], reserve_ontario_tax=True))
+        raw["events"] = [
+            {
+                "action": "prepay_mortgage",
+                "person": "alex",
+                "home": "home",
+                "at": {"year": 2026, "month": 1, "day": 31},
+            }
+        ]
+        findings = validate_spec(raw)
+        self.assertEqual([f.level for f in findings if f.code == "cash_allocation_prepayment_overlap"], ["warning"])
+        raw["people"].append(
+            {
+                "id": "sam",
+                "name": "Sam",
+                "age": 40,
+                "birth": "1986-01",
+                "retirement_age": 65,
+                "accounts": [{"kind": "bank", "balance": 5000}],
+                "cash_allocation": raw["people"][0].pop("cash_allocation"),
+            }
+        )
+        raw["relationships"] = {"marriages": [{"spouses": ["alex", "sam"]}]}
+        self.assertTrue(
+            any(
+                f.level == "error" and f.path == "people[1].cash_allocation.reserve_ontario_tax"
+                for f in validate_spec(raw)
+            )
+        )

@@ -156,6 +156,14 @@ class BankAccount(FinancialAccount):
             return self._interest_rate_override
         return self.model.economy.cash_yield(self.model.year)
 
+    @property
+    def expected_annual_yield_pct(self) -> float:
+        """Expected APY using the account's compounding convention."""
+        rate = self._interest_rate_override
+        if rate is None:
+            rate = self.model.economy.expected_rate("cash_yield")
+        return rate if self.compound_rate == 1 else compound_interest(100, rate, self.compound_rate)
+
     @interest_rate.setter
     def interest_rate(self, value: float | None) -> None:
         self._interest_rate_override = value

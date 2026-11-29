@@ -16,8 +16,8 @@ from .account.canadian import CanadianTFSA
 from .debt.liability import Liability
 from .lifeevents import LifeEvents
 from .model import Event, EventKind, LifeModelAgent, snap_money
-from .policies import cash_above_floor, move_from_bank, planned_rrsp_cash_reserve
-from .tax.ontario_policy import OntarioRetirementPolicy, cash_reserve_for_owner
+from .policies import available_cash_after_tax, cash_above_floor, move_from_bank, planned_rrsp_cash_reserve
+from .tax.ontario_policy import OntarioRetirementPolicy
 
 if TYPE_CHECKING:
     from .people.person import Person
@@ -76,6 +76,13 @@ class CashAllocationPolicy:
     reserve_rrsp_fraction: Decimal = Decimal(0)
     reserves: list[CashAllocationReserve] = field(default_factory=list)
 
+    def __post_init__(self) -> None:
+        ids = [target.id for target in self.targets or ()]
+        if len(set(ids)) != len(ids):
+            raise ValueError("Cash allocation target ids must be unique")
+        if isinstance(self.order, list) and (self.targets is None or sorted(self.order) != sorted(ids)):
+            raise ValueError("An explicit cash allocation order must list each configured target id once")
+
 
 def _dated_reserves(person: "Person", when: date, reserves: list[CashAllocationReserve]) -> float:
     return sum(
@@ -114,18 +121,20 @@ def _score(target: CashAllocationTarget, item, marginal_rate: float) -> float:
     if isinstance(item, Liability):
         return item.effective_rate_pct * (1 - item.deductible_share * marginal_rate)
     if isinstance(item, BankAccount):
-        return item.interest_rate * (1 - marginal_rate)
+        return item.expected_annual_yield_pct * (1 - marginal_rate)
     if isinstance(item, CanadianTFSA):
-        return item.growth_rate
+        return item.expected_growth_rate
     if isinstance(item, BrokerageAccount):
-        return item.growth_rate * (1 - target.taxable_fraction * marginal_rate)
+        return item.expected_growth_rate * (1 - target.taxable_fraction * marginal_rate)
     return 0.0
 
 
 def _cash_rate(person: "Person", cash: float, marginal_rate: float) -> float:
     if cash <= 0:
         return 0.0
-    weighted_rate = sum((a.balance / cash) * a.interest_rate for a in person.usable_bank_accounts if not a.reserve)
+    weighted_rate = sum(
+        (a.balance / cash) * a.expected_annual_yield_pct for a in person.usable_bank_accounts if not a.reserve
+    )
     return weighted_rate * (1 - marginal_rate)
 
 
@@ -135,69 +144,58 @@ def _available_cash(cash: float, holdback: float, reserved: float, *, timing: st
     return cash_above_floor(max(0.0, cash - holdback), reserved)
 
 
-def _allocate_targets(person: "Person", policy: CashAllocationPolicy, when: date, event: Event, *, timing: str):
-    cash = person.usable_bank_balance
-    holdback = event.details["tax_holdback"]
-    reserved = event.details["reserved_cash"]
-    surplus = _available_cash(cash, holdback, reserved, timing=timing)
-    marginal_rate = 0.0
-    tax = getattr(person.model, "income_tax_policy", None)
-    ranked = policy.order == "after_tax_cost"
-    pairs = [(target, item) for target, item in _resolve(person, policy) if target.timing == timing]
-    if ranked and pairs and isinstance(tax, OntarioRetirementPolicy) and tax.owner is person:
-        marginal_rate = tax.projected_marginal_rate()
-    cash_rate = _cash_rate(person, cash, marginal_rate) if ranked else None
-    scores = {target.id: _score(target, item, marginal_rate) for target, item in pairs} if ranked else {}
-    if ranked:
-        pairs.sort(key=lambda pair: (-scores[pair[0].id], pair[0].id))
-    else:
-        positions = {key: index for index, key in enumerate(policy.order)}
-        pairs.sort(key=lambda pair: positions[pair[0].id])
+@dataclass
+class _Candidate:
+    target: CashAllocationTarget
+    item: Liability | CanadianTFSA | BrokerageAccount | BankAccount | None
+    source: BankAccount | None = None
+    reserves: float = 0.0
+    reason: str | None = None
 
-    if timing == "month_end":
-        event.details.update(cash_before=cash, surplus=surplus, cash_rate_pct=cash_rate, marginal_rate=marginal_rate)
-    else:
-        event.details.update(year_end_cash_before=cash, year_end_surplus=surplus)
+    def balance(self, person: "Person") -> float:
+        if self.target.source_bank is None:
+            return person.usable_bank_balance
+        return self.source.balance if self.source is not None and self.source is not self.item else 0.0
 
+
+def _prepare(person: "Person", policy: CashAllocationPolicy, when: date, reserved: float, *, timing: str):
     sources = {b.spec_id: b for b in person.bank_accounts if not b.reserve and getattr(b, "spec_id", None)}
-    for target, item in pairs:
-        extra_reserve = _dated_reserves(person, when, target.reserves) if target.active(when) else 0.0
-        source = sources.get(target.source_bank)
-        if target.source_bank is None:
-            balance = person.usable_bank_balance
+    candidates = []
+    for target, item in _resolve(person, policy):
+        if target.timing != timing:
+            continue
+        candidate = _Candidate(target, item, sources.get(target.source_bank))
+        if not target.active(when):
+            candidate.reason = "out_of_window"
+        elif item is None:
+            candidate.reason = "unavailable"
+        elif (target.amount_cap is not None and target.amount_cap < 0.01) or (
+            isinstance(item, Liability) and item.prepay_capacity(when) <= 0
+        ):
+            candidate.reason = "at_capacity"
+        elif isinstance(item, CanadianTFSA) and item.remaining_contribution_room() < 0.01:
+            candidate.reason = "no_room"
         else:
-            balance = source.balance if source is not None and source is not item else 0.0
-        available = _available_cash(balance, holdback, reserved + extra_reserve, timing=timing)
-        amount, reason = _fund(person, target, item, when, available, scores.get(target.id), cash_rate, source)
-        event.details["targets"].append(
-            {
-                "id": target.id,
-                "amount": amount,
-                "reason": reason,
-                "rate_pct": scores.get(target.id),
-                "reserves": extra_reserve,
-            }
-        )
-        event.amount = snap_money(event.amount + amount)
+            candidate.reserves = _dated_reserves(person, when, target.reserves)
+            available = _available_cash(candidate.balance(person), 0.0, reserved + candidate.reserves, timing=timing)
+            if available < (1 if timing == "year_end" else 0.01) or not target.cash_fraction:
+                candidate.reason = "no_surplus"
+        candidates.append(candidate)
+    return candidates
 
 
-def _fund(person, target, item, when, available, rate, cash_rate, source) -> tuple[float, str | None]:
-    if not target.active(when):
-        return 0.0, "out_of_window"
-    if item is None:
-        return 0.0, "unavailable"
+def _fund(person, candidate: _Candidate, when, available, rate, cash_rate) -> tuple[float, str | None]:
+    if candidate.reason is not None:
+        return 0.0, candidate.reason
     if rate is not None and cash_rate is not None and rate < cash_rate:
         return 0.0, "below_cash"
+    target, item = candidate.target, candidate.item
     capacity = target.amount_cap if target.amount_cap is not None else float("inf")
-    if isinstance(item, Liability) and item.prepay_capacity(when) <= 0:
-        return 0.0, "at_capacity"
     if isinstance(item, CanadianTFSA):
         room = item.remaining_contribution_room()
         if room < 0.01:
             return 0.0, "no_room"
         capacity = min(capacity, room)
-    if capacity < 0.01:
-        return 0.0, "at_capacity"
     if target.timing == "year_end" and available < 1:
         return 0.0, "no_surplus"
     requested = min(Decimal(str(available)) * Decimal(str(target.cash_fraction)), Decimal(str(capacity)))
@@ -208,12 +206,12 @@ def _fund(person, target, item, when, available, rate, cash_rate, source) -> tup
     if isinstance(item, Liability):
         amount = item.prepay(requested, when, payer=person)
     else:
-        amount = move_from_bank(person, item, float(requested), cause="cash allocation", source_bank=source)
+        amount = move_from_bank(person, item, float(requested), cause="cash allocation", source_bank=candidate.source)
     return amount, None if amount else "no_surplus"
 
 
 class CashAllocationRunner(LifeModelAgent):
-    """Allocate at the end of the priority-10 LifeEvents stage, before same-day events.
+    """Allocate at LifeEvents priority 10, after earlier dates and before last-day events.
 
     December's optional year-end targets run at priority 15, after tax settlement and
     escalators, at the same point as a taxable savings sweep.
@@ -224,7 +222,8 @@ class CashAllocationRunner(LifeModelAgent):
     def __init__(self, model, schedule: LifeEvents):
         super().__init__(model)
         self.people: list[Person] = []
-        self.pending: list[tuple[Person, CashAllocationPolicy, date, Event, bool]] = []
+        self.pending: list[tuple[Person, CashAllocationPolicy, date, Event]] = []
+        self.marginal_rates: dict[Person, tuple[int, float]] = {}
         schedule.month_end_callbacks.append(self.allocate)
 
     @classmethod
@@ -247,15 +246,6 @@ class CashAllocationRunner(LifeModelAgent):
             if policy is None or person.is_deceased:
                 continue
             year_end = when.month == 12 and any(t.timing == "year_end" for t in policy.targets or ())
-            monthly_active = policy.targets is None or any(
-                t.timing == "month_end" and t.active(when) for t in policy.targets
-            )
-            defer_holdback = (
-                year_end
-                and not monthly_active
-                and any(t.timing == "year_end" and t.active(when) for t in policy.targets or ())
-            )
-            holdback = None if defer_holdback else self.holdback(person, policy)
             spending = person.spending
             buffer = policy.buffer_months * (spending.month_base() + sum(spending.category_month_lines().values()))
             rrsp = planned_rrsp_cash_reserve(person, when.year, policy.reserve_rrsp_fraction)
@@ -266,8 +256,8 @@ class CashAllocationRunner(LifeModelAgent):
                 amount=0.0,
                 message=f"{person.name} allocated surplus cash",
                 date=when.isoformat(),
-                tax_holdback=holdback or 0.0,
-                tax_holdback_phase="year_end" if defer_holdback else "month_end",
+                tax_holdback=0.0,
+                tax_holdback_phase=None,
                 cash_floor=policy.cash_floor,
                 buffer=buffer,
                 rrsp_reserve=rrsp,
@@ -275,18 +265,89 @@ class CashAllocationRunner(LifeModelAgent):
                 reserved_cash=policy.cash_floor + buffer + rrsp + dated,
                 targets=[],
             )
-            _allocate_targets(person, policy, when, event, timing="month_end")
+            self.allocate_targets(person, policy, when, event, timing="month_end")
             if year_end:
-                self.pending.append((person, policy, when, event, defer_holdback))
+                self.pending.append((person, policy, when, event))
             self.model.event_log.add(event)
 
-    @staticmethod
-    def holdback(person: "Person", policy: CashAllocationPolicy) -> float:
-        return float(cash_reserve_for_owner(person)) if policy.reserve_ontario_tax else 0.0
+    def tax_estimates(self, person, policy, when, cash, event, timing, *, fundable: bool) -> float:
+        tax = getattr(person.model, "income_tax_policy", None)
+        ontario = isinstance(tax, OntarioRetirementPolicy)
+        if policy.reserve_ontario_tax and (not ontario or tax.owner is not person):
+            raise ValueError("Reserving Ontario tax requires the owner's Ontario return policy")
+        cache_year, marginal = self.marginal_rates.get(person, (0, 0.0))
+        if cache_year != when.year:
+            marginal = 0.0
+        if not fundable:
+            return marginal
+
+        needs_marginal = (
+            ontario and tax.owner is person and policy.order == "after_tax_cost" and cache_year != when.year
+        )
+        needs_holdback = event.details["tax_holdback_phase"] is None
+        draft = None
+        if (
+            needs_marginal
+            and needs_holdback
+            and policy.reserve_ontario_tax
+            and when.year == self.model.start_year
+            and when.year not in tax.returns
+        ):
+            draft = tax.allocation_draft_return()
+        if needs_marginal:
+            marginal = tax.projected_marginal_rate() if draft is None else tax.projected_marginal_rate(draft=draft)
+            self.marginal_rates[person] = (when.year, marginal)
+        if needs_holdback:
+            holdback = 0.0
+            if policy.reserve_ontario_tax:
+                reserve = tax.cash_reserve_for_tax() if draft is None else tax.cash_reserve_for_tax(draft=draft)
+                holdback = float(reserve)
+            elif not ontario:
+                holdback = cash - available_cash_after_tax(person)
+            event.details.update(tax_holdback=holdback, tax_holdback_phase=timing)
+        return marginal
+
+    def allocate_targets(self, person, policy, when, event, *, timing) -> None:
+        cash = person.usable_bank_balance
+        reserved = event.details["reserved_cash"]
+        candidates = _prepare(person, policy, when, reserved, timing=timing)
+        marginal = self.tax_estimates(
+            person, policy, when, cash, event, timing, fundable=any(c.reason is None for c in candidates)
+        )
+        holdback = event.details["tax_holdback"]
+        surplus = _available_cash(cash, holdback, reserved, timing=timing)
+        ranked = policy.order == "after_tax_cost"
+        cash_rate = _cash_rate(person, cash, marginal) if ranked else None
+        scores = {c.target.id: _score(c.target, c.item, marginal) for c in candidates} if ranked else {}
+        if ranked:
+            candidates.sort(key=lambda c: (-scores[c.target.id], c.target.id))
+        else:
+            positions = {key: index for index, key in enumerate(policy.order)}
+            candidates.sort(key=lambda c: positions[c.target.id])
+
+        if timing == "month_end":
+            event.details.update(cash_before=cash, surplus=surplus, cash_rate_pct=cash_rate, marginal_rate=marginal)
+        else:
+            event.details.update(year_end_cash_before=cash, year_end_surplus=surplus)
+
+        for candidate in candidates:
+            available = _available_cash(
+                candidate.balance(person), holdback, reserved + candidate.reserves, timing=timing
+            )
+            target_id = candidate.target.id
+            amount, reason = _fund(person, candidate, when, available, scores.get(target_id), cash_rate)
+            event.details["targets"].append(
+                {
+                    "id": target_id,
+                    "amount": amount,
+                    "reason": reason,
+                    "rate_pct": scores.get(target_id),
+                    "reserves": candidate.reserves,
+                }
+            )
+            event.amount = snap_money(event.amount + amount)
 
     def on_year_end(self) -> None:
-        for person, policy, when, event, defer_holdback in self.pending:
-            if defer_holdback:
-                event.details["tax_holdback"] = self.holdback(person, policy)
-            _allocate_targets(person, policy, when, event, timing="year_end")
+        for person, policy, when, event in self.pending:
+            self.allocate_targets(person, policy, when, event, timing="year_end")
         self.pending.clear()

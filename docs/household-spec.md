@@ -188,7 +188,7 @@ Builds: `Person`.
 | `self_employment` | [SelfEmployment](#selfemployment) (optional) |  | — |  | Self-employment income (Schedule C). |
 | `contribution_plans` | list[[ContributionPlan](#contributionplan)] (optional) |  | — | `ContributionPlan` | Recurring contributions (person.add_contribution_plan). |
 | `savings_policy` | [SavingsPolicy](#savingspolicy) (optional) |  | — | `SavingsPolicy` | Surplus sweep above a cash floor (person.savings_policy). |
-| `cash_allocation` | [CashAllocationPolicy](#cashallocationpolicy) (optional) |  | — |  | Standing allocation of cash after bills. Mutually exclusive with savings_policy. |
+| `cash_allocation` | [CashAllocationPolicy](#cashallocationpolicy) (optional) |  | — | `Person.cash_allocation` | Standing allocation of cash after bills. Mutually exclusive with savings_policy. |
 | `roth_conversion` | [RothConversion](#rothconversion) (optional) |  | — | `RothConversionPolicy` | A standing yearly Roth conversion (person.roth_conversion_policy). |
 
 ## EstimatedPayments
