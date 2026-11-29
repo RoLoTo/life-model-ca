@@ -1094,11 +1094,12 @@ class Mortgage(Loan):
             return 0.0
         home = getattr(self, "home", None)
         rental = home.ontario_rental if home is not None and not home.sold else None
-        if rental is not None:
+        policy = getattr(getattr(self, "model", None), "income_tax_policy", None)
+        if policy is not None:
+            if rental is None or getattr(policy, "owner", None) is not self.person:
+                return 0.0
             share = self.rental_eligible_share
             return float(rental.eligible_interest_fraction if share is None else share)
-        if getattr(getattr(self, "model", None), "income_tax_policy", None) is not None:
-            return 0.0
         return 1.0 if self.acquisition_cap is None else min(1.0, self.acquisition_cap / self.principal)
 
     def prepay_capacity(self, when: date) -> float:
@@ -1106,13 +1107,14 @@ class Mortgage(Loan):
         privilege = self.prepayment_privilege
         return capacity if privilege is None else min(capacity, float(privilege.remaining(when)))
 
-    def _apply_prepayment(self, paid: float, when: date) -> None:
+    def _apply_prepayment(self, target: float, undrawn: float, when: date) -> float:
         before = self.principal
-        super()._apply_prepayment(paid, when)
+        paid = super()._apply_prepayment(target, undrawn, when)
         self._reduce_rental_eligible_principal(before, self.principal)
         self.person.stat_housing_costs = snap_money(self.person.stat_housing_costs + paid)
         if self.prepayment_privilege is not None:
             self.prepayment_privilege.record(when, Decimal(str(snap_money(paid))))
+        return paid
 
     def prepay_surplus(
         self, when: date, *, cash_fraction: float = 1.0, cash_floor: float = 0.0, tax_holdback: float | None = None

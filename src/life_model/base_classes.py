@@ -509,11 +509,13 @@ class Loan(Liability):
     def balance(self) -> float:
         return self.principal
 
-    def _apply_prepayment(self, paid: float, when: date) -> None:
+    def _apply_prepayment(self, target: float, undrawn: float, when: date) -> float:
+        paid = target - undrawn
         self.principal -= paid
         self._record_month(paid, 0.0)
         if self.stat_principal_payment_history:
             self.stat_principal_payment_history[-1] += paid
+        return paid
 
     def on_year_start(self):
         # The year's interest accumulates from zero (the deduction and stats read it at year end).

@@ -4,14 +4,21 @@
 # https://github.com/sw23/life-model/blob/main/LICENSE
 
 import unittest
+from copy import deepcopy
 from datetime import date
+from decimal import Decimal
+from types import SimpleNamespace
 
+from ..canada.rental_property import OntarioRental
+from ..checks import account_residuals
 from ..debt.bridge import DatedBridgeLine
 from ..debt.car_loan import CarLoan
 from ..debt.credit_card import CreditCard
 from ..debt.heloc import HomeEquityLine
 from ..debt.liability import Liability
 from ..debt.student_loan import StudentLoan, StudentLoanType
+from ..lifeevents import LifeEvent, LifeEvents
+from ..model import EventKind
 from ..spec import build_household
 from .spec_helpers import fixture_config, spec_of
 from .test_mortgage_prepayment_caps import capped_inputs
@@ -99,3 +106,137 @@ class TestLiability(unittest.TestCase):
         self.assertEqual(self.owner.all_debts, [card])
         self.assertCountEqual(self.owner.liabilities, [card, self.mortgage])
         self.assertTrue(all(isinstance(debt, Liability) for debt in self.owner.liabilities))
+
+    def test_dated_bridge_prepayment_accrues_through_payment_date(self):
+        debt = DatedBridgeLine(
+            self.owner,
+            credit_limit=2000,
+            rate_pct=7.3,
+            drawn_principal=1000,
+            accrued_interest=10.006,
+            accrued_through=self.when,
+        )
+        when = date(2026, 1, 20)
+        self.assertEqual(debt.payoff_amount(when), 1013.81)
+        self.assertEqual(debt.prepay_capacity(when), 1013.81)
+        self.assertEqual(debt.accrued_through, self.when)
+        self.assertEqual(debt.prepay(2000, when), 1013.81)
+        self.assertEqual(debt.balance, 0)
+        self.assertEqual(debt.interest_paid_this_year, 3.8)
+        self.assertEqual(debt.stat_interest_payment_history, [13.81])
+
+    def test_card_prepayment_rounds_down_and_preserves_grace_for_unbilled_charges(self):
+        debt = CreditCard(self.owner, name="Card", credit_limit=2000, balance=100, rate_pct=12)
+        self.assertTrue(debt.charge(50, grace=True))
+        self.assertEqual(debt.prepay(Decimal("1.234"), self.when), 1.23)
+        self.assertAlmostEqual(debt.get_interest_amount(), 0.9877)
+        self.assertEqual(debt.prepay(100, self.when), 100)
+        self.assertEqual(debt.get_interest_amount(), 0)
+        self.assertEqual(debt.rate_pct, 12)
+
+    def test_month_end_bridge_event_reports_partial_interest_payment(self):
+        debt = DatedBridgeLine(
+            self.owner,
+            credit_limit=2000,
+            rate_pct=0,
+            drawn_principal=1000,
+            accrued_interest=10.006,
+            accrued_through=self.when,
+        )
+        model = self.built.model
+
+        def prepay():
+            when = date(2026, 1, 31)
+            self.assertEqual(debt.prepay_capacity(when), debt.payoff_amount(when))
+            self.assertEqual(
+                debt.prepay_surplus(when, cash_floor=self.owner.usable_bank_balance - 4.25, tax_holdback=0), 4.25
+            )
+
+        LifeEvents(model, [LifeEvent(2026, "Surplus", prepay, month=1, day=31, stage="post_step")])
+        model.checks = "strict"
+        model.step()
+        (event,) = model.event_log.of_kind(EventKind.BRIDGE_PREPAYMENT)
+        self.assertEqual(event.details["interest_paid"], 4.25)
+        self.assertEqual(event.details["principal_paid"], 0)
+        self.assertEqual(debt.balance, 1005.76)
+        self.assertEqual(debt.accrued_through, date(2026, 2, 1))
+
+    def test_liabilities_after_sale(self):
+        self.home.sell(selling_cost_percent=0)
+        self.assertEqual(self.owner.liabilities, [])
+
+    def _married_household(self):
+        inputs = capped_inputs()
+        spouse = deepcopy(inputs["people"][0])
+        spouse.update(id="sam", name="Sam", accounts=[{"kind": "bank", "id": "sam_bank", "balance": 0}], housing=[])
+        inputs["people"].append(spouse)
+        inputs["relationships"] = {"marriages": [{"spouses": ["alex", "sam"], "year": 2020}]}
+        return build_household(spec_of(inputs), config=fixture_config())
+
+    def test_liabilities_for_spouse_and_after_inheritance(self):
+        built = self._married_household()
+        owner, spouse = (built.people[name] for name in ("alex", "sam"))
+        mortgage = built.items["home"].mortgage
+        card = CreditCard(owner, name="Card", credit_limit=1000, balance=100)
+        self.assertCountEqual(owner.liabilities, [mortgage, card])
+        self.assertEqual(spouse.liabilities, [])
+        owner.die()
+        self.assertEqual(owner.liabilities, [])
+        self.assertCountEqual(spouse.liabilities, [mortgage, card])
+        self.assertIs(mortgage.person, spouse)
+
+    def test_deductible_share_of_us_mortgage(self):
+        self.mortgage.acquisition_cap = self.mortgage.balance / 2
+        self.assertEqual(self.mortgage.deductible_share, 0.5)
+
+    def test_deductible_share_of_ontario_mortgage_and_bridge(self):
+        self.built.model.income_tax_policy = SimpleNamespace(owner=self.owner)
+        self.assertEqual(self.mortgage.deductible_share, 0)
+        self.home.ontario_rental = OntarioRental(self.when, Decimal(0), Decimal(0), Decimal("0.75"))
+        self.assertEqual(self.mortgage.deductible_share, 0.75)
+        debt = DatedBridgeLine(
+            self.owner,
+            credit_limit=2000,
+            rate_pct=5,
+            drawn_principal=1000,
+            accrued_through=self.when,
+            rental_home=self.home,
+            eligible_principal=250,
+        )
+        self.assertEqual(debt.deductible_share, 0.25)
+
+    def test_spouse_held_rental_debts_have_no_deductible_share(self):
+        built = self._married_household()
+        home = built.items["home"]
+        built.model.income_tax_policy = SimpleNamespace(owner=built.people["sam"])
+        home.ontario_rental = OntarioRental(self.when, Decimal(0), Decimal(0), Decimal(1))
+        debt = DatedBridgeLine(
+            home.person,
+            credit_limit=2000,
+            rate_pct=5,
+            drawn_principal=1000,
+            accrued_through=self.when,
+            rental_home=home,
+            eligible_principal=250,
+        )
+        self.assertEqual(home.mortgage.deductible_share, 0)
+        self.assertEqual(debt.deductible_share, 0)
+
+    def test_prepayments_conserve_cash_for_each_liability(self):
+        owner = self.owner
+        CarLoan(owner, original_amount=2000, term_months=12, rate_pct=6)
+        StudentLoan(owner, loan_type=StudentLoanType.UNKNOWN, original_amount=2000, term_months=12, rate_pct=6)
+        CreditCard(owner, name="Card", credit_limit=2000, balance=1000, rate_pct=12)
+        HomeEquityLine(owner, home=self.home, credit_limit=2000, balance=1000, rate_pct=5)
+        DatedBridgeLine(owner, credit_limit=2000, rate_pct=7.3, drawn_principal=1000, accrued_through=self.when)
+
+        def prepay():
+            for debt in owner.liabilities:
+                with self.subTest(debt=type(debt).__name__):
+                    self.assertEqual(debt.prepay(100, date(2026, 1, 20)), 100)
+
+        model = self.built.model
+        LifeEvents(model, [LifeEvent(2026, "Prepay debts", prepay, month=1, day=20)])
+        model.checks = "strict"
+        model.step()
+        self.assertEqual(account_residuals(model, 2026, month=1), {})

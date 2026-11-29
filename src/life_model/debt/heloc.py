@@ -125,10 +125,11 @@ class HomeEquityLine(RevolvingDebt):
             return 0.0
         return min(1.0, self.improvement_balance / self.balance)
 
-    def _apply_prepayment(self, paid: float, when: "date") -> None:
+    def _apply_prepayment(self, target: float, undrawn: float, when: "date") -> float:
         before = self.balance
-        super()._apply_prepayment(paid, when)
+        paid = super()._apply_prepayment(target, undrawn, when)
         self.improvement_balance *= self.balance / before
+        return paid
 
     def service_month(self) -> float:
         if self.balance > 0:

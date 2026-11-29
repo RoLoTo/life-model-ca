@@ -52,6 +52,7 @@ class DatedBridgeLine(HomeEquityLine):
     """
 
     interest_sink = "bridge interest"
+    _prepayment_cause = "Prepay credit line on {when}"
 
     def __init__(
         self,
@@ -534,31 +535,17 @@ class DatedBridgeLine(HomeEquityLine):
 
     @property
     def deductible_share(self) -> float:
-        if not self._rental_is_active():
+        policy = getattr(self.model, "income_tax_policy", None)
+        if getattr(policy, "owner", None) is not self.person or not self._rental_is_active():
             return 0.0
         interest_base = self.drawn_principal + self.capitalized_interest
         return float((self.eligible_principal + self.eligible_capitalized_interest) / interest_base)
 
-    def _booked_interest(self) -> Decimal:
-        return self.capitalized_interest + _cents(self.accrued_interest)
-
-    def prepay(self, amount: float | Decimal, when: date) -> float:
-        """Pay booked interest and principal from bank cash, keeping the existing accrual boundary."""
-        if not isfinite(amount) or amount < 0:
-            raise ValueError("The prepayment amount must be finite and non-negative")
-        requested = Decimal(str(amount)).quantize(_CENT, rounding=ROUND_DOWN)
-        capacity = self.drawn_principal + self._booked_interest()
-        target = min(capacity, requested)
-        if target <= 0:
-            return 0.0
-        undrawn = self.person.deduct_from_bank_accounts(
-            float(target),
-            kind=FlowKind.DEBT_SERVICE,
-            to_account=self,
-            cause=f"Prepay credit line on {when.isoformat()}",
-            include_reserve=False,
-        )
-        actual = _cents(target - Decimal(str(undrawn)))
+    def _apply_prepayment(self, target: float, undrawn: float, when: date) -> float:
+        """Book interest through the payment date, then apply cash without rewinding accrued-through."""
+        if self.accrued_through is not None and when > self.accrued_through:
+            self._accrue(when)
+        actual = _cents(Decimal(str(target)) - Decimal(str(undrawn)))
         if actual > 0:
             self._apply_payment(actual, when=when, preserve_accrued_through=True)
         return float(max(_ZERO, actual))
@@ -584,8 +571,8 @@ class DatedBridgeLine(HomeEquityLine):
             person, cash_floor=cash_floor, cash_fraction=cash_fraction, tax_holdback=tax_holdback
         )
         principal_before = self.drawn_principal
-        interest_before = self._booked_interest()
         paid = self.prepay(surplus.requested, when)
+        principal_paid = principal_before - self.drawn_principal
         self.model.event_log.add(
             Event(
                 EventKind.BRIDGE_PREPAYMENT,
@@ -594,8 +581,8 @@ class DatedBridgeLine(HomeEquityLine):
                 amount=paid,
                 cause="month-end surplus",
                 date=when.isoformat(),
-                principal_paid=float(principal_before - self.drawn_principal),
-                interest_paid=float(interest_before - self._booked_interest()),
+                principal_paid=float(principal_paid),
+                interest_paid=float(Decimal(str(paid)) - principal_paid),
                 cash_before=surplus.cash_before,
                 cash_floor=cash_floor,
                 tax_holdback=surplus.tax_holdback,
@@ -619,10 +606,11 @@ class DatedBridgeLine(HomeEquityLine):
         self.balance = 0.0
 
     def payoff_amount(self, when: date) -> float:
-        return float(self.drawn_principal + self.capitalized_interest + _cents(self._interest_at(when)))
+        """Quote the payoff through `when`, including interest already booked through a later date."""
+        return self.sale_payoff_amount(max(when, self.accrued_through or when))
 
     def sale_payoff_amount(self, when: date) -> float:
-        return self.payoff_amount(when)
+        return float(self.drawn_principal + self.capitalized_interest + _cents(self._interest_at(when)))
 
     def pay_off_from_sale(self, cause: str, *, when: date | None = None) -> float:
         sale_date = when if when is not None else date(self.model.year, self.model.month, 1)

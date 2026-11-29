@@ -7,7 +7,7 @@
 
 from abc import ABC, abstractmethod
 from datetime import date
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 from math import isfinite
 from typing import TYPE_CHECKING
 
@@ -46,25 +46,29 @@ class Liability(LifeModelAgent, ABC):
         """Apply the scheduled monthly payment and return the amount paid."""
 
     def prepay_capacity(self, when: date) -> float:
-        """Maximum extra payment against the booked balance under the lender's limits."""
-        return max(0.0, self.balance)
+        """Maximum extra payment up to the payoff amount and any lender limits."""
+        return max(0.0, self.payoff_amount(when))
 
     def prepay(self, amount: float | Decimal, when: date) -> float:
         """Pay up to amount from the owner's non-reserve bank cash and return the amount applied."""
         if not isfinite(amount) or amount < 0:
             raise ValueError("The prepayment amount must be finite and non-negative")
-        target = min(float(amount), self.prepay_capacity(when))
+        requested = Decimal(str(amount)).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+        target = min(float(requested), self.prepay_capacity(when))
         if target <= 0:
             return 0.0
-        paid = target - self.person.deduct_from_bank_accounts(
-            target, kind=self._prepayment_kind, to_account=self, cause=self._prepayment_cause, include_reserve=False
+        undrawn = self.person.deduct_from_bank_accounts(
+            target,
+            kind=self._prepayment_kind,
+            to_account=self,
+            cause=self._prepayment_cause.format(when=when),
+            include_reserve=False,
         )
-        self._apply_prepayment(paid, when)
-        return paid
+        return self._apply_prepayment(target, undrawn, when)
 
     @abstractmethod
-    def _apply_prepayment(self, paid: float, when: date) -> None:
-        """Apply the cash drawn for an extra payment to the liability."""
+    def _apply_prepayment(self, target: float, undrawn: float, when: date) -> float:
+        """Apply the funded portion of an extra payment and return the amount applied."""
 
     def payoff_amount(self, when: date) -> float:
         """Quote the amount needed to clear the debt on the given date."""

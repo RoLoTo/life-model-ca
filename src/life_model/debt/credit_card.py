@@ -240,11 +240,13 @@ class RevolvingDebt(Liability):
 
         return actual_interest_payment + principal_payment
 
-    def _apply_prepayment(self, paid: float, when: date) -> None:
+    def _apply_prepayment(self, target: float, undrawn: float, when: date) -> float:
+        paid = target - undrawn
         self.balance -= paid
         self._unbilled = min(getattr(self, "_unbilled", 0.0), self.balance)
         if self.stat_principal_payment_history:
             self.stat_principal_payment_history[-1] += paid
+        return paid
 
     def service_year(self) -> float:
         """Service this debt for one simulated year (twelve :meth:`service_month` payments). For direct
