@@ -30,10 +30,11 @@ policies are these objects):
 """
 
 import math
-from typing import TYPE_CHECKING, ClassVar
+from decimal import ROUND_DOWN, Decimal
+from typing import TYPE_CHECKING, ClassVar, NamedTuple
 
 from .ledger import FlowKind
-from .model import Event, LifeModelAgent
+from .model import Event, LifeModelAgent, snap_money
 
 if TYPE_CHECKING:
     from .account.bank import BankAccount
@@ -643,6 +644,23 @@ def available_cash_after_tax(person: "Person") -> float:
         share = cash / bank if bank > 0 else 1.0
         cash -= reserve * share
     return max(0.0, cash)
+
+
+class SurplusCash(NamedTuple):
+    cash_before: float
+    tax_holdback: float
+    requested: Decimal
+
+
+def month_end_surplus_cash(
+    person: "Person", *, cash_floor: float, cash_fraction: float, tax_holdback: float | None
+) -> SurplusCash:
+    """Compute spendable surplus, with any contribution reserve included in the cash floor."""
+    cash_before = person.usable_bank_balance
+    cash_after_tax = available_cash_after_tax(person) if tax_holdback is None else max(0.0, cash_before - tax_holdback)
+    surplus = max(0.0, snap_money(cash_after_tax - cash_floor))
+    requested = (Decimal(str(surplus)) * Decimal(str(cash_fraction))).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+    return SurplusCash(cash_before, snap_money(cash_before - cash_after_tax), requested)
 
 
 def unit_tax_holdback(unit: "TaxUnit") -> float:

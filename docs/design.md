@@ -23,7 +23,7 @@ An asset has a value, a growth or depreciation rule, and the liabilities secured
 
 ### `Liability`
 
-A liability has a balance, an interest rate and an after-tax cost (including any deductible share). Its interface is `service(month)`, `prepay_capacity(date)` (the lender's prepayment privilege; unlimited for a credit line), `prepay(amount)` and `payoff_amount(date)`. Amortizing loans and revolving credit are two strategies behind the same interface. A credit line secured by an asset is a revolving liability with a credit limit and a link to that asset. Every liability, mortgages included, appears in the person's liability collection, and each is serviced exactly once.
+A liability exposes its booked `balance`, annual servicing `rate_pct` and interest `deductible_share` for ranking by after-tax cost. Its interface is `service_month()`, `prepay_capacity(when)` (the booked balance subject to lender limits), `prepay(amount, when)` (draws from non-reserve bank cash and returns the amount applied), and `payoff_amount(when)` (a payoff quote, including dated accrual when applicable). Amortizing loans and revolving credit share this interface. A credit line secured by an asset is a revolving liability with a credit limit and a link to that asset. Every liability, mortgages included, appears in `Person.liabilities`, and each is serviced exactly once.
 
 ### Accounts
 
@@ -50,9 +50,8 @@ Each person owns collections of assets, liabilities and accounts. Ownership, inc
 
 The code doesn't follow these principles yet in the following ways. Remove an entry when it's fixed.
 
-- `Loan` and `RevolvingDebt` are unrelated hierarchies with no common liability interface.
 - Mortgages are serviced through `Home` and are left out of `Person.all_debts`.
-- `prepay_surplus` exists twice, on `Home` and on `DatedBridgeLine`. `pay_off_from_sale` is duplicated the same way.
+- Month-end `prepay_surplus` events still target `Mortgage` and `DatedBridgeLine` separately. Sale payoff handling is split between `Home` and the credit lines it secures.
 - There's no `Asset` base. `Home` holds a single mortgage. Collateral is linked separately on `HomeEquityLine.secured_by` and on the bridge's `home` and `rental_home`.
 - `CarLoan` has no vehicle asset behind it.
 - `SavingsPolicy` sweeps only into one target within a year window, and there's no allocator.

@@ -3,12 +3,13 @@
 # Use of this source code is governed by an MIT license:
 # https://github.com/sw23/life-model/blob/main/LICENSE
 import html
+from datetime import date
 from enum import Enum
 
 from ..deprecated_names import deprecated_arguments
 from ..ledger import FlowKind
-from ..model import LifeModelAgent
 from ..people.person import Person
+from .liability import Liability
 
 
 class CreditCardType(Enum):
@@ -30,7 +31,7 @@ class PaymentStrategy(Enum):
     INTEREST_ONLY = "interest_only"  # Pay the month's interest (a HELOC's draw period).
 
 
-class RevolvingDebt(LifeModelAgent):
+class RevolvingDebt(Liability):
     """Open-ended revolving debt (e.g. a credit card).
 
     Unlike an amortizing :class:`~life_model.base_classes.Loan`, revolving debt has no fixed term:
@@ -42,6 +43,7 @@ class RevolvingDebt(LifeModelAgent):
 
     #: The registry (``model.registries.<name>``) the debt is listed in.
     REGISTRY = "credit_cards"
+    balance: float = 0.0
 
     @deprecated_arguments(
         {
@@ -237,6 +239,12 @@ class RevolvingDebt(LifeModelAgent):
         self.stat_interest_payment_history.append(actual_interest_payment)
 
         return actual_interest_payment + principal_payment
+
+    def _apply_prepayment(self, paid: float, when: date) -> None:
+        self.balance -= paid
+        self._unbilled = min(getattr(self, "_unbilled", 0.0), self.balance)
+        if self.stat_principal_payment_history:
+            self.stat_principal_payment_history[-1] += paid
 
     def service_year(self) -> float:
         """Service this debt for one simulated year (twelve :meth:`service_month` payments). For direct

@@ -532,11 +532,42 @@ class DatedBridgeLine(HomeEquityLine):
         )
         self._apply_payment(target, when=when)
 
+    @property
+    def deductible_share(self) -> float:
+        if not self._rental_is_active():
+            return 0.0
+        interest_base = self.drawn_principal + self.capitalized_interest
+        return float((self.eligible_principal + self.eligible_capitalized_interest) / interest_base)
+
+    def _booked_interest(self) -> Decimal:
+        return self.capitalized_interest + _cents(self.accrued_interest)
+
+    def prepay(self, amount: float | Decimal, when: date) -> float:
+        """Pay booked interest and principal from bank cash, keeping the existing accrual boundary."""
+        if not isfinite(amount) or amount < 0:
+            raise ValueError("The prepayment amount must be finite and non-negative")
+        requested = Decimal(str(amount)).quantize(_CENT, rounding=ROUND_DOWN)
+        capacity = self.drawn_principal + self._booked_interest()
+        target = min(capacity, requested)
+        if target <= 0:
+            return 0.0
+        undrawn = self.person.deduct_from_bank_accounts(
+            float(target),
+            kind=FlowKind.DEBT_SERVICE,
+            to_account=self,
+            cause=f"Prepay credit line on {when.isoformat()}",
+            include_reserve=False,
+        )
+        actual = _cents(target - Decimal(str(undrawn)))
+        if actual > 0:
+            self._apply_payment(actual, when=when, preserve_accrued_through=True)
+        return float(max(_ZERO, actual))
+
     def prepay_surplus(
         self, when: date, *, cash_fraction: float = 1.0, cash_floor: float = 0.0, tax_holdback: float | None = None
     ) -> float:
         """Apply month-end surplus cash above reserves to this credit line after bills."""
-        from ..policies import available_cash_after_tax
+        from ..policies import month_end_surplus_cash
 
         if (when.year, when.month) != (self.model.year, self.model.month) or self.model.current_stage != "post_step":
             raise ValueError("A credit-line surplus prepayment must execute after bills in its scheduled month")
@@ -549,48 +580,30 @@ class DatedBridgeLine(HomeEquityLine):
         if not self.drawn_principal:
             return 0.0
         person = self.person
-        cash_before = person.usable_bank_balance
-        cash_after_tax = (
-            available_cash_after_tax(person) if tax_holdback is None else max(0.0, cash_before - tax_holdback)
+        surplus = month_end_surplus_cash(
+            person, cash_floor=cash_floor, cash_fraction=cash_fraction, tax_holdback=tax_holdback
         )
-        surplus = max(0.0, snap_money(cash_after_tax - cash_floor))
-        requested = (Decimal(str(surplus)) * Decimal(str(cash_fraction))).quantize(_CENT, rounding=ROUND_DOWN)
-        total_owed = self.drawn_principal + self.capitalized_interest + _cents(self.accrued_interest)
-        paid = min(total_owed, requested)
-        principal_paid = _ZERO
-        interest_paid = _ZERO
-        if paid > 0:
-            undrawn = person.deduct_from_bank_accounts(
-                float(paid),
-                kind=FlowKind.DEBT_SERVICE,
-                to_account=self,
-                cause=f"Prepay credit line on {when.isoformat()}",
-                include_reserve=False,
-            )
-            actual = _cents(paid - Decimal(str(undrawn)))
-            if actual > 0:
-                principal_paid, interest_paid = self._apply_payment(actual, when=when, preserve_accrued_through=True)
-                paid = actual
-            else:
-                paid = _ZERO
+        principal_before = self.drawn_principal
+        interest_before = self._booked_interest()
+        paid = self.prepay(surplus.requested, when)
         self.model.event_log.add(
             Event(
                 EventKind.BRIDGE_PREPAYMENT,
                 person=person,
                 account=self,
-                amount=float(paid),
+                amount=paid,
                 cause="month-end surplus",
                 date=when.isoformat(),
-                principal_paid=float(principal_paid),
-                interest_paid=float(interest_paid),
-                cash_before=cash_before,
+                principal_paid=float(principal_before - self.drawn_principal),
+                interest_paid=float(interest_before - self._booked_interest()),
+                cash_before=surplus.cash_before,
                 cash_floor=cash_floor,
-                tax_holdback=snap_money(cash_before - cash_after_tax),
+                tax_holdback=surplus.tax_holdback,
                 cash_fraction=cash_fraction,
-                requested=float(requested),
+                requested=float(surplus.requested),
             )
         )
-        return float(paid)
+        return paid
 
     def _clear(self) -> None:
         if self.drawn_principal:
@@ -605,8 +618,11 @@ class DatedBridgeLine(HomeEquityLine):
         self.accrued_through = None
         self.balance = 0.0
 
-    def sale_payoff_amount(self, when: date) -> float:
+    def payoff_amount(self, when: date) -> float:
         return float(self.drawn_principal + self.capitalized_interest + _cents(self._interest_at(when)))
+
+    def sale_payoff_amount(self, when: date) -> float:
+        return self.payoff_amount(when)
 
     def pay_off_from_sale(self, cause: str, *, when: date | None = None) -> float:
         sale_date = when if when is not None else date(self.model.year, self.model.month, 1)

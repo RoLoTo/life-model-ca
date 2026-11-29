@@ -26,6 +26,7 @@ from .types import GenderAtBirth, MortalityMode
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from ..debt.liability import Liability
     from ..dependents.child import Child
     from ..insurance.social_security import SocialSecurity
     from ..tax.payments import EstimatedPayments
@@ -498,6 +499,11 @@ class Person(LifeModelAgent):
         Mortgages are serviced through the owning ``Home`` and are not included here.
         """
         return [*self.car_loans, *self.credit_cards, *self.student_loans, *self.home_equity_lines]
+
+    @property
+    def liabilities(self) -> list["Liability"]:
+        """All registered liabilities owed by this person, including mortgages."""
+        return [*self.all_debts, *self.model.registries.mortgages.get_items(self)]
 
     @property
     def outstanding_debt_balance(self) -> float:

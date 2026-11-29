@@ -759,6 +759,8 @@ class Mortgage(Loan):
     """
 
     STATS_OWNED = frozenset({"stat_mortgage_principal"})
+    _prepayment_kind = FlowKind.HOUSING
+    _prepayment_cause = "mortgage prepayment"
 
     @deprecated_arguments(
         {**{k: v for k, v in LOAN_RENAMES.items() if k != "person"}, "start_date": "start_year"},
@@ -1086,11 +1088,37 @@ class Mortgage(Loan):
             event.details["replace_eligible_principal"] = float(replace_eligible)
         self.model.event_log.add(event)
 
+    @property
+    def deductible_share(self) -> float:
+        if self.principal <= 0:
+            return 0.0
+        home = getattr(self, "home", None)
+        rental = home.ontario_rental if home is not None and not home.sold else None
+        if rental is not None:
+            share = self.rental_eligible_share
+            return float(rental.eligible_interest_fraction if share is None else share)
+        if getattr(getattr(self, "model", None), "income_tax_policy", None) is not None:
+            return 0.0
+        return 1.0 if self.acquisition_cap is None else min(1.0, self.acquisition_cap / self.principal)
+
+    def prepay_capacity(self, when: date) -> float:
+        capacity = super().prepay_capacity(when)
+        privilege = self.prepayment_privilege
+        return capacity if privilege is None else min(capacity, float(privilege.remaining(when)))
+
+    def _apply_prepayment(self, paid: float, when: date) -> None:
+        before = self.principal
+        super()._apply_prepayment(paid, when)
+        self._reduce_rental_eligible_principal(before, self.principal)
+        self.person.stat_housing_costs = snap_money(self.person.stat_housing_costs + paid)
+        if self.prepayment_privilege is not None:
+            self.prepayment_privilege.record(when, Decimal(str(snap_money(paid))))
+
     def prepay_surplus(
         self, when: date, *, cash_fraction: float = 1.0, cash_floor: float = 0.0, tax_holdback: float | None = None
     ) -> float:
         """Pay a fraction of cash above the tax holdback and cash floor after the month's bills."""
-        from ..policies import available_cash_after_tax
+        from ..policies import month_end_surplus_cash
 
         if (when.year, when.month) != (self.model.year, self.model.month) or self.model.current_stage != "post_step":
             raise ValueError("A surplus prepayment must execute after bills in its scheduled month")
@@ -1104,31 +1132,12 @@ class Mortgage(Loan):
             return 0.0
 
         person = self.person
-        cash_before = person.usable_bank_balance
-        cash_after_tax = (
-            available_cash_after_tax(person) if tax_holdback is None else max(0.0, cash_before - tax_holdback)
+        surplus = month_end_surplus_cash(
+            person, cash_floor=cash_floor, cash_fraction=cash_fraction, tax_holdback=tax_holdback
         )
-        surplus = max(0.0, snap_money(cash_after_tax - cash_floor))
-        wanted = Decimal(str(surplus)) * Decimal(str(cash_fraction))
-        requested = float(wanted.quantize(Decimal("0.01"), rounding=ROUND_DOWN))
-        paid = min(self.principal, requested)
         privilege = self.prepayment_privilege
         limit = privilege.remaining(when) if privilege is not None else None
-        if limit is not None:
-            paid = min(paid, float(limit))
-        if paid:
-            before_prepay = self.principal
-            paid -= person.deduct_from_bank_accounts(
-                paid, kind=FlowKind.HOUSING, to_account=self, cause="mortgage prepayment", include_reserve=False
-            )
-            self.principal -= paid
-            self._reduce_rental_eligible_principal(before_prepay, self.principal)
-            self._record_month(paid, 0.0)
-            if self.stat_principal_payment_history:
-                self.stat_principal_payment_history[-1] += paid
-            person.stat_housing_costs = snap_money(person.stat_housing_costs + paid)
-            if privilege is not None:
-                privilege.record(when, Decimal(str(snap_money(paid))))
+        paid = self.prepay(surplus.requested, when)
         event = Event(
             EventKind.MORTGAGE_PREPAYMENT,
             person=person,
@@ -1136,11 +1145,11 @@ class Mortgage(Loan):
             amount=paid,
             cause="month-end surplus",
             date=when.isoformat(),
-            cash_before=cash_before,
+            cash_before=surplus.cash_before,
             cash_floor=cash_floor,
-            tax_holdback=snap_money(cash_before - cash_after_tax),
+            tax_holdback=surplus.tax_holdback,
             cash_fraction=cash_fraction,
-            requested=requested,
+            requested=float(surplus.requested),
         )
         if limit is not None:
             event.details["limit_remaining"] = float(limit)

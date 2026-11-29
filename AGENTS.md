@@ -131,6 +131,9 @@ fixtures use only synthetic names (a test enforces an allowlist).
   person `unique_id`, exposed as `Person` properties. Stats are `stat_*` attributes each agent class
   declares in `STATS_OWNED`; model reporters sum only over owners (a suite-wide fixture rejects
   undeclared writes).
+- **Liabilities.** `Loan` and `RevolvingDebt` share the `Liability` interface
+  (`debt/liability.py`). `Person.liabilities` includes every registered debt and mortgage.
+  Monthly settlement uses `Person.all_debts` and services each mortgage through its home.
 - **Config.** Financial constants live in `src/life_model/config/data/financial_defaults.yaml`
   (loaded with `importlib.resources`, so it works from an installed wheel and any working
   directory), validated by Pydantic models in `config/models.py`. Each `LifeModel` owns a

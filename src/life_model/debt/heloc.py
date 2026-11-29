@@ -119,6 +119,17 @@ class HomeEquityLine(RevolvingDebt):
             self.improvement_balance *= self.balance / before
         return paid
 
+    @property
+    def deductible_share(self) -> float:
+        if self.balance <= 0 or getattr(self.model, "income_tax_policy", None) is not None:
+            return 0.0
+        return min(1.0, self.improvement_balance / self.balance)
+
+    def _apply_prepayment(self, paid: float, when: "date") -> None:
+        before = self.balance
+        super()._apply_prepayment(paid, when)
+        self.improvement_balance *= self.balance / before
+
     def service_month(self) -> float:
         if self.balance > 0:
             self._month_start_balances.append(self.balance)

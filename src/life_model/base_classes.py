@@ -3,9 +3,11 @@
 # Use of this source code is governed by an MIT license:
 # https://github.com/sw23/life-model/blob/main/LICENSE
 from abc import ABC, abstractmethod
+from datetime import date
 from enum import Enum
 from typing import TYPE_CHECKING, ClassVar, Optional
 
+from .debt.liability import Liability
 from .deprecated_names import deprecated_arguments
 from .economy import annual_to_monthly
 from .ledger import FlowKind
@@ -141,7 +143,7 @@ LOAN_RENAMES = {
 }
 
 
-class Loan(LifeModelAgent, ABC):
+class Loan(Liability):
     """Abstract base class for amortizing loans.
 
     The ABC owns amortization: :meth:`make_payment` applies a single **monthly** payment (loans
@@ -502,6 +504,16 @@ class Loan(LifeModelAgent, ABC):
         """Add a month's principal and interest to the year's running totals."""
         self.interest_paid_this_year += interest
         self._principal_paid_this_year = getattr(self, "_principal_paid_this_year", 0.0) + principal
+
+    @property
+    def balance(self) -> float:
+        return self.principal
+
+    def _apply_prepayment(self, paid: float, when: date) -> None:
+        self.principal -= paid
+        self._record_month(paid, 0.0)
+        if self.stat_principal_payment_history:
+            self.stat_principal_payment_history[-1] += paid
 
     def on_year_start(self):
         # The year's interest accumulates from zero (the deduction and stats read it at year end).

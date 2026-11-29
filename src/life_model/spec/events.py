@@ -1361,6 +1361,24 @@ def _pay_mortgage_at_maturity(builder: "_Builder", event: s.MortgageMaturityEven
     )
 
 
+def _prepayment_reserves(
+    builder: "_Builder", owner, when: date, event: s.MortgagePrepaymentEvent | s.BridgePrepaymentEvent
+) -> tuple[float, float | None]:
+    """Return the cash floor including the RRSP reserve, and the Ontario tax holdback override."""
+    tax_holdback = None
+    if builder.spec.meta.ontario_retirement_tax is not None:
+        from ..tax.ontario_policy import cash_reserve_for_owner
+
+        tax_holdback = float(cash_reserve_for_owner(owner)) if event.reserve_ontario_tax else 0.0
+    cash_floor = event.cash_floor
+    if event.reserve_rrsp_fraction:
+        room = next((a.room for a in owner.canadian_deferred if a.kind == "RRSP" and a.room is not None), None)
+        if room is not None:
+            policy = getattr(builder.model, "income_tax_policy", None)
+            cash_floor += float(room.planned_contribution(when.year, event.reserve_rrsp_fraction, policy))
+    return cash_floor, tax_holdback
+
+
 def _prepay_mortgage(builder: "_Builder", person, event: s.MortgagePrepaymentEvent) -> None:
     """Prepay from the home's current living owner (the surviving spouse after the borrower's death),
     with that owner's cash and tax holdback; a sold home, a paid-off mortgage or a home nobody alive
@@ -1383,22 +1401,8 @@ def _prepay_mortgage(builder: "_Builder", person, event: s.MortgagePrepaymentEve
         return
     if home.person is not person and not person.is_deceased:
         raise ValueError("A mortgage prepayment needs an existing mortgage on the borrower's home")
-    owner = home.person
     when = scheduled_date(event)
-    tax_holdback = None
-    if builder.spec.meta.ontario_retirement_tax is not None:
-        from ..tax.ontario_policy import cash_reserve_for_owner
-
-        tax_holdback = float(cash_reserve_for_owner(owner)) if event.reserve_ontario_tax else 0.0
-    cash_floor = event.cash_floor
-    if event.reserve_rrsp_fraction:
-        room = next(
-            (a.room for a in owner.canadian_deferred if a.kind == "RRSP" and a.room is not None),
-            None,
-        )
-        if room is not None:
-            policy = getattr(builder.model, "income_tax_policy", None)
-            cash_floor += float(room.planned_contribution(when.year, event.reserve_rrsp_fraction, policy))
+    cash_floor, tax_holdback = _prepayment_reserves(builder, home.person, when, event)
     home.mortgage.prepay_surplus(
         when, cash_fraction=event.cash_fraction, cash_floor=cash_floor, tax_holdback=tax_holdback
     )
@@ -1437,8 +1441,6 @@ def _bridge_transaction(builder: "_Builder", event: s.DrawBridgeEvent | s.RepayB
 
 
 def _prepay_bridge(builder: "_Builder", person, event: s.BridgePrepaymentEvent) -> None:
-    from datetime import date
-
     from ..debt.bridge import DatedBridgeLine
 
     line = builder.built.items.get(event.bridge)
@@ -1448,20 +1450,7 @@ def _prepay_bridge(builder: "_Builder", person, event: s.BridgePrepaymentEvent) 
         return
     assert event.at.year is not None and event.at.month is not None and event.at.day is not None
     when = date(event.at.year, event.at.month, event.at.day)
-    tax_holdback = None
-    if builder.spec.meta.ontario_retirement_tax is not None:
-        from ..tax.ontario_policy import cash_reserve_for_owner
-
-        tax_holdback = float(cash_reserve_for_owner(person)) if event.reserve_ontario_tax else 0.0
-    cash_floor = event.cash_floor
-    if event.reserve_rrsp_fraction:
-        room = next(
-            (a.room for a in person.canadian_deferred if a.kind == "RRSP" and a.room is not None),
-            None,
-        )
-        if room is not None:
-            policy = getattr(builder.model, "income_tax_policy", None)
-            cash_floor += float(room.planned_contribution(when.year, event.reserve_rrsp_fraction, policy))
+    cash_floor, tax_holdback = _prepayment_reserves(builder, person, when, event)
     line.prepay_surplus(when, cash_fraction=event.cash_fraction, cash_floor=cash_floor, tax_holdback=tax_holdback)
 
 
