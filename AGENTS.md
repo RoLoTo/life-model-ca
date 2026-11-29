@@ -4,6 +4,10 @@ Guidance for coding agents (and humans) working in this repository. It is the tr
 version of the project notes: architecture, conventions, landmines, how to run things, and the
 household-modeling workflow. Keep it current when you change any of these.
 
+Read [docs/design.md](docs/design.md) before changing the engine's code or structure. It sets out
+the design principles and decisions that every change must follow. Skip it when you're only running
+scenarios or the optimizer.
+
 ## What this is
 
 `life-model` is a Python package (src layout, import name `life_model`) for month-step

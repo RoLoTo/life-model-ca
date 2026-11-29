@@ -25,6 +25,7 @@ see `AGENTS.md <https://github.com/sw23/life-model/blob/main/AGENTS.md>`_.
    Constructor cheat sheet <constructor-cheatsheet.md>
    Outputs glossary <outputs.md>
    Checking the model: reconciliation, goldens, invariants, backtests <reconciliation.md>
+   Design principles <design.md>
    Backtest example 2020-2025 <backtest-2020-2025.md>
    Configuration <configuration.md>
    API documentation <apidoc.rst>
