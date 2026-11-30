@@ -609,6 +609,11 @@ class TaxUnit:
         for member in self.members:
             member.income.set_taxable_social_security(taxable * benefits[member.unique_id] / total)
 
+    def _income_tax_policy(self):
+        policy = getattr(self.members[0].model, "income_tax_policy", None)
+        owner = getattr(policy, "owner", self.members[0])
+        return policy if owner in self.members else None
+
     def get_income_taxes_due(
         self,
         additional_income: float = 0,
@@ -616,8 +621,7 @@ class TaxUnit:
         additional_preferential: float = 0.0,
         additional_short_term: float = 0.0,
     ) -> TaxesDue:
-        model = self.members[0].model
-        policy = getattr(model, "income_tax_policy", None)
+        policy = self._income_tax_policy()
         if policy is not None:
             return policy(
                 self,
@@ -1363,8 +1367,7 @@ class TaxUnit:
         spending_by_member: dict[int, float] = {}
         housing_by_member: dict[int, float] = {}
         interest_by_member: dict[int, float] = {}
-        policy = getattr(model, "income_tax_policy", None)
-        if getattr(policy, "settle_year", None) is None:
+        if getattr(self._income_tax_policy(), "settle_year", None) is None:
             self._receive_refunds()
             tax_lines, tax_payments = self._tax_payment_lines()
         else:
@@ -1393,6 +1396,19 @@ class TaxUnit:
             for line in bill_lines:
                 line.post(model.ledger, payer, funding=funding)
             self.members[0].add_debt(shortfall, to_account=payer, cause=f"unpaid {when} bills")
+        runner = getattr(model, "_cash_allocation_runner", None)
+        if runner is not None:
+            for member in self.living_members:
+                policy = member.cash_allocation
+                if policy is not None and (policy.buffer_months or policy.liquidity is not None):
+                    uid = member.unique_id
+                    housing = housing_by_member.get(uid, 0.0)
+                    other = sum(
+                        line.amount
+                        for line in (*tax_lines, *debt_lines)
+                        if line.member is member and line.from_account is None
+                    )
+                    runner.monthly_bills[member] = (spending_by_member.get(uid, 0.0) + housing + other, housing)
         for member in self.members:
             uid = member.unique_id
             member.stat_money_spent = snap_money(member.stat_money_spent + spending_by_member.get(uid, 0.0))
@@ -1651,7 +1667,7 @@ class TaxUnit:
         falling back to :meth:`_payer_account` for unfunded amounts; a shortfall becomes debt.
         """
         model = self.members[0].model
-        settle = getattr(getattr(model, "income_tax_policy", None), "settle_year", None)
+        settle = getattr(self._income_tax_policy(), "settle_year", None)
         if settle is not None:
             settle(self)
             return

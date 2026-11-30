@@ -262,6 +262,12 @@ class _SpecChecker:
 
     def run(self) -> list[Finding]:
         self.check_ids()
+        tax = self.spec.meta.ontario_retirement_tax
+        if tax is not None:
+            if tax.owner is None and len(self.spec.people) != 1:
+                self.error("meta.ontario_retirement_tax.owner", "specify the taxpayer in a multi-person household")
+            elif tax.owner is not None and not any(p.id == tax.owner for p in self.spec.people):
+                self.error("meta.ontario_retirement_tax.owner", "must name a person in the household")
         self.check_start()
         self.check_states()
         self.check_births()
@@ -1168,8 +1174,11 @@ class _SpecChecker:
         assert policy is not None
         if person.savings_policy is not None:
             self.error(path, "use either cash_allocation or savings_policy for a person")
-        if policy.reserve_ontario_tax and (self.spec.meta.ontario_retirement_tax is None or len(self.spec.people) != 1):
-            self.error(f"{path}.reserve_ontario_tax", "requires the owner's single-taxpayer Ontario return policy")
+        tax = self.spec.meta.ontario_retirement_tax
+        if policy.reserve_ontario_tax and (
+            tax is None or (tax.owner or (person.id if len(self.spec.people) == 1 else None)) != person.id
+        ):
+            self.error(f"{path}.reserve_ontario_tax", "requires the owner's Ontario return policy")
         liability_ids = cash_allocation_liability_ids(self.spec.people, self.spec.events)
         opening_accounts = {account.id: account for account in person.accounts if account.id is not None}
         for index, target in enumerate(policy.targets or ()):

@@ -40,9 +40,9 @@ Each person owns collections of assets, liabilities and accounts. Ownership, inc
   the spec schedule. It allocates cash above tax, the floor, the spending buffer and active
   reserves. Ontario tax is reserved when requested. Other households retain the same unpaid-tax
   share as the month-end prepayment events. The policy estimates tax only when an active target
-  has capacity and cash available before the holdback. The buffer uses monthly base and active
-  recurring category spending, excluding one-time expenses and separately billed costs such as
-  housing and debt service. Each target takes its fraction of the cash still available at its
+  has capacity and cash available before the holdback. The buffer multiplies the owner's actual
+  settled monthly bills, including one-time spending, housing, scheduled debt service, carried
+  bills and tax charged with the month's bills. Each target takes its fraction of the cash still available at its
   turn, limited by the transfer cap, the debt's prepayment capacity or the TFSA owner's shared
   room. Dated reserves include their end date. Target-level reserves apply at that target's turn.
 - **Ranking:** Compare expected effective annual rates, highest first, with ties broken by
@@ -54,14 +54,53 @@ Each person owns collections of assets, liabilities and accounts. Ownership, inc
   Monthly APRs compound monthly. Actual/365 bridge rates use calendar days, with monthly
   compounding for monthly billing or capitalization and simple annual accrual otherwise.
   The interest-free portion of a revolving balance contributes zero to its rate.
-  In Ontario the policy fixes the marginal rate at the first fundable decision of each calendar
+  In Ontario the allocator fixes the marginal rate at the first fundable decision of each calendar
   year. It measures the tax change from $100 of ordinary income on the previous year's settled
-  return. In the opening year it scales income booked on the current draft return by 12 divided
-  by the calendar month, holding tax rules and booked deductions fixed. The fallback outside
-  Ontario is 0%. An explicit order overrides rate ranking and the cash cutoff.
+  return. A model snapshot carries that rate for the opening year even when the prior balance has
+  already been paid. If the allocator has already fixed a rate for the snapshot's opening year, the
+  snapshot carries that rate. For an opening year without history, scale booked recurring salary,
+  net rent, interest and public pensions by 12 divided by the number of simulated months so far.
+  A reported salary, interest or public pension statement counts as year-to-date history and uses
+  the calendar month. Automatic RRIF minimums use the calendar month because they catch up
+  to that month on a partial-year start. Lump withdrawals, option benefits and deductions,
+  gains, dividends and other booked tax inputs keep their reported amounts. The fallback outside Ontario is 0%.
+  An explicit order overrides rate ranking and the cash cutoff.
+- **Liquidity reserve:** Optional `cash_allocation.liquidity.lookahead_months` forecasts the
+  next N calendar months through the simulation horizon. It protects the largest positive prefix
+  sum of scheduled outflows minus scheduled inflows through the last upcoming bill, including
+  earlier cash gaps. For each active earmark expiring in the window, also compare the prefix peak
+  through its deadline and the regular-flow shortfall at that deadline plus the sum of earmarks
+  still active then. The regular-flow sum excludes the separate dated contributions, gifts and tax
+  settlements already represented on the dated-bill path. Apply the larger of that forecast and
+  the existing RRSP and dated earmarks, in addition to the cash floor, bill buffer and tax holdback.
+  Run the same calculation with a target's earmarks when funding that target.
+- **Liquidity forecast inputs:** Carry the latest month's housing and scheduled debt service
+  forward as a flat amount and apply scheduled Ontario rent indexation on active rentals. Use
+  current base and category spending, category year windows, scheduled base changes, and
+  scheduled one-time and recurring expense events. Regular jobs use current base pay and the
+  most recent booked month's take-home ratio, or gross pay before the first paycheck. They follow
+  known job and retirement dates. Self-employment uses current base receipts less expenses. Corporate salary uses
+  the scheduled payroll inputs and a local copy of year-to-date payroll. Canadian pension dates and
+  indexation use the pension's payment rules. Other defined-benefit pensions already in pay
+  continue at the current rate. Scheduled gifts and account contributions use their requested
+  amounts. Bank contribution plans assume their scheduled requests are fully funded. RRSP room
+  fractions use the currently booked deductions, explicit room additions, and the annual dollar cap
+  less pension adjustments where future earnings are still unknown. Fractional requests are
+  estimated independently. Known personal tax payables and refunds use their booked balances.
+  Payables already covered by the tax holdback serve as dates for the forecast without adding a
+  second outflow. Wages from regular jobs and pensions already in pay arrive before dated events.
+  Corporate pay and Canadian pensions arrive on their scheduled dates, with same-day events in
+  schedule order. The month's combined bills and standing contributions follow the dated flows.
+  End-of-month earmarks cover those combined bills.
+- **Liquidity forecast limits:** The forecast uses current booked amounts and deterministic
+  inputs. Housing and debt estimates hold balances, occupancy, property costs and financing
+  terms steady until the next decision. It omits future home and debt transactions, salary and
+  general spending escalators, new non-Canadian pension starts, Social Security, investment
+  returns, planned sales and investment withdrawals, discretionary dividends, and unassessed tax
+  settlements. Bank-specific and contribution-room restrictions still apply at payment time.
 - **Year-end sweep:** An optional taxable `year_end` target at priority 15 sizes its December
-  transfer after tax settlement and escalators. It can name a source bank. December's phases
-  share the holdback computed before the first fundable phase. Separately dated contribution
+  transfer after tax settlement and escalators. It can name a source bank. Each December phase
+  computes its holdback once, before its first fundable target. Separately dated contribution
   plans keep their configured timing.
 - **Shortfall:** a shortfall is drawn through the household withdrawal waterfall.
 - **Dated one-off actions** remain explicit events, for example repaying a bridge loan on a date or making a scheduled prepayment. Don't use events for standing surplus behaviour.
@@ -94,3 +133,4 @@ The code doesn't follow these principles yet in the following ways. Remove an en
 - **2026-11-29:** A property is one concept with a timeline of events (buy, live in, convert to rental, optionally sell). Without a sale, it's held to the horizon.
 - **2026-11-29:** Planned bases: a single cash allocator for surplus from any source, a `Liability` base and a thin `Asset` base.
 - **2026-11-29:** The allocator's default order ranks targets by after-tax cost, with an explicit override. By default it keeps only the cash floor; a buffer of months of spending is a setting, default 0.
+- **2026-11-29:** Opt-in liquidity reserves cover the peak funding gap through scheduled bills. The spending buffer uses actual monthly bills.

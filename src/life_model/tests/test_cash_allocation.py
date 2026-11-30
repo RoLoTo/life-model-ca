@@ -139,9 +139,10 @@ class TestCashAllocation(unittest.TestCase):
         built = build(ontario(raw))
         built.model.step()
         event = allocations(built)[0]
-        self.assertEqual(event.details["surplus"], 85000)
+        self.assertEqual(event.details["buffer"], 4000)
+        self.assertEqual(event.details["surplus"], 83000)
         self.assertEqual(event.details["rrsp_reserve"], 4000)
-        self.assertEqual([target["amount"] for target in event.details["targets"]], [8500, 38250, 0])
+        self.assertEqual([target["amount"] for target in event.details["targets"]], [8300, 37350, 0])
         self.assertEqual(event.details["targets"][-1]["reason"], "out_of_window")
         built.model.step()
         event = allocations(built)[1]
@@ -150,7 +151,7 @@ class TestCashAllocation(unittest.TestCase):
         self.assertEqual(event.details["targets"][-1]["amount"], 1500)
         built.model.step()
         event = allocations(built)[2]
-        self.assertEqual(event.details["targets"][0]["amount"], 1500)
+        self.assertEqual(event.details["targets"][0]["amount"], 1667.5)
         self.assertEqual(event.details["targets"][-1]["reason"], "no_room")
 
     def test_tax_holdback_is_frozen_before_the_first_target(self):
@@ -414,31 +415,6 @@ class TestCashAllocation(unittest.TestCase):
         )
         assert_conservation(built.model, monthly=True)
 
-    def test_december_targets_share_one_holdback(self):
-        raw = ontario(
-            inputs(
-                order=["home", "invest"],
-                cash_floor=10000,
-                reserve_ontario_tax=True,
-                targets=[
-                    {"id": "home", "amount_cap": 100},
-                    {"id": "invest", "timing": "year_end", "source_bank": "bank"},
-                ],
-            )
-        )
-        raw["meta"]["start"] = "2026-12"
-        raw["people"][0]["accounts"][0].update(interest_pct=5, balance=5_000_000)
-        built = build(raw)
-        with patch.object(built.model.income_tax_policy, "cash_reserve_for_tax", side_effect=[2599.25]) as holdback:
-            built.model.step()
-        holdback.assert_called_once_with()
-        (event,) = allocations(built)
-        self.assertEqual(event.details["tax_holdback_phase"], "month_end")
-        self.assertEqual(event.details["tax_holdback"], 2599.25)
-        self.assertEqual(built.items["bank"].balance, 12599.25)
-        self.assertEqual([t["id"] for t in event.details["targets"]], ["home", "invest"])
-        self.assertEqual(event.details["targets"][0]["amount"], 100)
-
     def test_same_day_bridge_then_mortgage_matches_sorted_legacy_events(self):
         raw = ontario(
             inputs(
@@ -559,3 +535,246 @@ class TestCashAllocation(unittest.TestCase):
                 for f in validate_spec(raw)
             )
         )
+
+
+class TestCashAllocationReadiness(unittest.TestCase):
+    def rate_inputs(self):
+        raw = ontario(inputs(cash_floor=1_500_000, targets=[{"id": "invest", "amount_cap": 1}]))
+        raw["meta"]["end_year"] = 2027
+        raw["meta"]["ontario_retirement_tax"]["settlement_dates"][2027] = "2028-04-30"
+        person = raw["people"][0]
+        person["tfsa_room"]["annual_limits"][2027] = 7000
+        person["accounts"][0].update(balance=2_000_000, interest_pct=4)
+        return raw
+
+    def test_opening_march_lump_is_not_annualized(self):
+        raw = self.rate_inputs()
+        raw["people"][0]["cash_allocation"]["targets"][0]["start"] = "2026-03-31"
+        raw["people"][0]["accounts"].append(
+            {
+                "kind": "rrsp",
+                "id": "rrsp",
+                "balance": 70000,
+                "growth_pct": 0,
+                "owner_birth": "1986-01-01",
+                "convert_at_maturity": False,
+            }
+        )
+        raw["events"] = [
+            {
+                "action": "withdraw_registered",
+                "person": "alex",
+                "account": "rrsp",
+                "bank": "bank",
+                "amount": 60000,
+                "at": {"year": 2026, "month": 3, "day": 10},
+            }
+        ]
+        built = build(raw)
+        for _ in range(13):
+            built.model.step()
+        self.assertAlmostEqual(
+            allocations(built)[2].details["marginal_rate"],
+            allocations(built)[12].details["marginal_rate"],
+            delta=0.01,
+        )
+
+    def test_opening_partial_year_uses_elapsed_projection_months(self):
+        raw = self.rate_inputs()
+        full = build(raw)
+        raw["meta"]["start"] = "2026-10"
+        partial = build(raw)
+        for run in (full, partial):
+            run.model.step()
+        first_rate = lambda run: allocations(run)[0].details["marginal_rate"]
+        self.assertGreater(first_rate(full), 0.2)
+        self.assertEqual(first_rate(full), first_rate(partial))
+
+    def test_first_ranked_sweep_annualizes_partial_opening_year_after_settlement(self):
+        raw = self.rate_inputs()
+        full = build(raw)
+        full.model.step()
+        raw["meta"]["start"] = "2026-10"
+        raw["people"][0]["cash_allocation"]["targets"][0]["timing"] = "year_end"
+        partial = build(raw)
+        for _ in range(3):
+            partial.model.step()
+        runner = partial.model._cash_allocation_runner
+        _, rate = runner.marginal_rates[partial.people["alex"]]
+        self.assertEqual(rate, allocations(full)[0].details["marginal_rate"])
+
+    def test_opening_year_to_date_statement_uses_january(self):
+        raw = self.rate_inputs()
+        raw["meta"]["start"] = "2026-10"
+        raw["people"][0]["accounts"][0]["interest_pct"] = 0
+        raw["events"] = [
+            {
+                "id": "reported",
+                "person": "alex",
+                "action": "ontario_tax_statement",
+                "taxable_interest": 60_000,
+                "at": {"year": 2026, "month": 10, "day": 1},
+            }
+        ]
+        built = build(raw)
+        built.model.step()
+        tax = built.model.income_tax_policy
+        draft = tax.allocation_draft_return()
+        annualized = replace(draft.tax_inputs, income=Decimal(72_000))
+        expected = tax._incremental_rate(annualized, Decimal(0), annualized.calculate(Decimal(0)))
+        self.assertEqual(allocations(built)[0].details["marginal_rate"], expected)
+
+    def test_resumed_projection_retains_prior_return_rate(self):
+        continuous = build(self.rate_inputs())
+        for _ in range(14):
+            continuous.model.step()
+        snapshot = spec_from_model(continuous.model)
+        self.assertIn(2026, snapshot.meta.ontario_retirement_tax.opening_balances)
+        resumed = build_household(snapshot, config=fixture_config())
+        for run in (continuous, resumed):
+            run.model.step()
+        self.assertEqual(
+            allocations(continuous)[-1].details["marginal_rate"], allocations(resumed)[0].details["marginal_rate"]
+        )
+
+    def test_multi_person_reserves_only_for_ontario_owner(self):
+        raw = ontario(inputs(reserve_ontario_tax=True))
+        raw["meta"]["ontario_retirement_tax"]["owner"] = "alex"
+        raw["people"].append(
+            {
+                "id": "sam",
+                "name": "Sam",
+                "age": 40,
+                "retirement_age": 65,
+                "spending": {"amount_annual": 0},
+                "accounts": [{"kind": "bank", "balance": 1}],
+            }
+        )
+        built = build(raw)
+        built.model.run()
+        self.assertEqual(built.model.income_tax_policy.owner, built.people["alex"])
+        self.assertIn(2026, built.model.income_tax_policy.returns)
+        raw["people"][1]["cash_allocation"] = {"reserve_ontario_tax": True}
+        self.assertTrue(any(f.level == "error" and "reserve_ontario_tax" in f.path for f in validate_spec(raw)))
+
+    def test_liquidity_covers_deficits_before_a_dated_contribution(self):
+        raw = ontario(inputs(order=["bridge"], targets=[{"id": "bridge"}], cash_floor=1000))
+        person = raw["people"][0]
+        person["housing"] = [{"kind": "home", "id": "sale", "purchase_price": 20000, "expenses": {}}]
+        person["accounts"][0]["balance"] = 0
+        person["rrsp_room"] = {"available": 5000, "deduction_limits": {2026: 5000}}
+        person["accounts"].append(
+            {
+                "kind": "rrsp",
+                "id": "rrsp",
+                "balance": 0,
+                "growth_pct": 0,
+                "owner_birth": "1986-01-01",
+                "convert_at_maturity": False,
+            }
+        )
+        person["debts"] = [
+            {
+                "kind": "bridge_line",
+                "id": "bridge",
+                "name": "Bridge",
+                "credit_limit": 30000,
+                "rate_pct": 0,
+                "drawn_principal": 25000,
+                "accrued_through": "2026-01-01",
+            }
+        ]
+        raw["events"] = [
+            {
+                "action": "sell_home",
+                "home": "sale",
+                "person": "alex",
+                "selling_cost_pct": 0,
+                "canadian_principal_residence": True,
+                "at": {"year": 2026, "month": 6, "day": 15},
+            },
+            *(
+                {
+                    "action": "one_time_expense",
+                    "person": "alex",
+                    "amount": 1000,
+                    "at": {"year": 2026, "month": m, "day": 1},
+                }
+                for m in range(7, 10)
+            ),
+            {
+                "action": "rrsp_contribute",
+                "person": "alex",
+                "account": "rrsp",
+                "bank": "bank",
+                "amount": 5000,
+                "deduction_year": 2026,
+                "at": {"year": 2026, "month": 10, "day": 1},
+            },
+        ]
+        with self.assertRaisesRegex(ValueError, "RRSP"):
+            build(raw).model.run()
+        person["cash_allocation"]["liquidity"] = {"lookahead_months": 12}
+        built = build(raw)
+        self.assertEqual(spec_from_model(built.model).people[0].cash_allocation, spec_of(raw).people[0].cash_allocation)
+        built.model.run()
+        june = allocations(built)[5]
+        self.assertEqual(june.details["liquidity_reserve"], 8000)
+        self.assertEqual(june.amount, 11000)
+        self.assertEqual(built.items["rrsp"].balance, 5000)
+        assert_conservation(built.model, monthly=True)
+
+    def test_buffer_uses_bills_from_scheduled_spending(self):
+        raw = ontario(inputs(buffer_months=2, order=["invest"], targets=[{"id": "invest"}]))
+        raw["events"] = [
+            {
+                "action": "one_time_expense",
+                "person": "alex",
+                "amount": 1250,
+                "at": {"year": 2026, "month": 1, "day": 1},
+            }
+        ]
+        built = build(raw)
+        built.model.step()
+        (event,) = allocations(built)
+        self.assertEqual(event.details["buffer"], 4500)
+        self.assertEqual(built.items["bank"].balance, 4500)
+
+    def test_december_year_end_uses_fresh_holdback_after_bridge_payment(self):
+        raw = ontario(
+            inputs(
+                order=["bridge", "invest"],
+                reserve_ontario_tax=True,
+                cash_floor=1000,
+                targets=[
+                    {"id": "bridge", "amount_cap": 100},
+                    {"id": "invest", "timing": "year_end"},
+                ],
+            )
+        )
+        raw["meta"]["start"] = "2026-12"
+        raw["people"][0]["debts"] = [
+            {
+                "kind": "bridge_line",
+                "id": "bridge",
+                "name": "Bridge",
+                "credit_limit": 5000,
+                "rate_pct": 0,
+                "drawn_principal": 1000,
+                "accrued_through": "2026-12-01",
+            }
+        ]
+        built = build(raw)
+        tax = built.model.income_tax_policy
+
+        def estimate():
+            return 300 if 2026 in tax.returns else 500
+
+        with patch.object(tax, "cash_reserve_for_tax", side_effect=estimate) as holdback:
+            built.model.step()
+        self.assertEqual(holdback.call_count, 2)
+        event = allocations(built)[0]
+        self.assertEqual(event.details["tax_holdback"], 500)
+        self.assertEqual(event.details["year_end_tax_holdback"], 300)
+        self.assertEqual(event.details["targets"][0]["amount"], 100)
+        self.assertEqual(built.items["bank"].balance, 1300)

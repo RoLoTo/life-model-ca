@@ -254,7 +254,19 @@ class _Extractor:
                         balance=balance, settles_on=entry.settlement
                     )
             amt_cf = policy.amt_carryforwards_before(self.start)
-            tax = tax.model_copy(update={"opening_balances": outstanding, "opening_amt_carryforwards": amt_cf})
+            runner = getattr(self.model, "_cash_allocation_runner", None)
+            rate_year, rate = runner.marginal_rates.get(policy.owner, (None, None)) if runner else (None, None)
+            if rate_year != self.start:
+                rate = policy.settled_marginal_rate(self.start - 1)
+                if rate is None and self.start == self.model.start_year:
+                    rate = policy.opening_allocation_marginal_rate
+            tax = tax.model_copy(
+                update={
+                    "opening_balances": outstanding,
+                    "opening_amt_carryforwards": amt_cf,
+                    "opening_allocation_marginal_rate": rate,
+                }
+            )
         return s.Meta(
             ontario_retirement_tax=tax,
             name=src.name if src is not None else "household",

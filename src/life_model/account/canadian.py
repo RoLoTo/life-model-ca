@@ -296,9 +296,7 @@ class RRSPContributionRoom(LifeModelAgent):
         earned = facts.get("salary", D(0)) + facts.get("option_benefit", D(0)) + facts.get("rental_net_income", D(0))
         raw = max(D(0), cents(earned * D(".18")))
         pa = self.pension_adjustments.get(prior_year, D(0))
-        addition = max(D(0), min(self.annual_dollar_limits[year], raw) - pa)
-        self.computed_additions[year] = addition
-        return addition
+        return max(D(0), min(self.annual_dollar_limits[year], raw) - pa)
 
     def deduction_limit_for(self, year: int, policy=None) -> Decimal | None:
         """Total RRSP deduction limit available for ``year``, combining carryforward and annual additions."""
@@ -338,9 +336,31 @@ class RRSPContributionRoom(LifeModelAgent):
         remaining = max(D(0), min(self.available, limit - already))
         return cents(remaining * fraction)
 
+    def forecast_contribution(self, deduction_year: int, payment_year: int, fraction: Decimal) -> Decimal:
+        """Quote a scheduled cash request, using the annual cap for additions still unknown."""
+        year = self.model.year
+        policy = self.model.income_tax_policy
+        available = self.available
+        limit = self.deduction_limit_for(min(year, deduction_year), policy)
+        if limit is None:
+            limit = self.deduction_limits.get(deduction_year, D(0))
+        for target in range(year + 1, payment_year + 1):
+            addition = self.annual_additions.get(
+                target,
+                max(D(0), self.annual_dollar_limits.get(target, D(0)) - self.pension_adjustments.get(target - 1, D(0))),
+            )
+            available += addition
+            if target <= deduction_year:
+                limit = self.deduction_limits.get(
+                    target, max(D(0), limit - policy.rrsp_deductions.get(target - 1, D(0))) + addition
+                )
+        return cents(max(D(0), min(available, limit - policy.rrsp_deductions.get(deduction_year, D(0)))) * fraction)
+
     def on_year_start(self):
         if self.model.year > self.model.start_year:
-            self.available += self.earned_income_addition(self.model.year)
+            addition = self.earned_income_addition(self.model.year)
+            self.computed_additions[self.model.year] = addition
+            self.available += addition
         self.opening_by_year[self.model.year] = self.available
 
 

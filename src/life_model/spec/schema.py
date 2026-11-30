@@ -155,6 +155,7 @@ class OntarioTaxIndexation(SpecModel):
 
 class OntarioRetirementTax(SpecModel):
     province: Literal["ON"]
+    owner: Identifier | None = spec_field(None, description="Taxpayer id. Required with more than one person.")
     settlement_dates: dict[Year, date] = spec_field(
         description="Projected payment or refund date for each following-year settlement."
     )
@@ -184,6 +185,12 @@ class OntarioRetirementTax(SpecModel):
 
     opening_balances: dict[Year, OpeningOntarioTaxBalance] = spec_field(
         default_factory=dict, description="Outstanding prior-year personal tax balances keyed by tax year."
+    )
+    opening_allocation_marginal_rate: float | None = spec_field(
+        None,
+        allow_inf_nan=False,
+        description="Opening year's cash allocation rate carried from a simulation snapshot.",
+        unit="fraction",
     )
     opening_amt_carryforwards: dict[Year, CashAmount] = spec_field(
         default_factory=dict,
@@ -3177,6 +3184,14 @@ class CashAllocationTarget(SpecModel):
         return self
 
 
+class CashAllocationLiquidity(SpecModel):
+    """Reserve projected cash shortfalls through dated bills and earmarks."""
+
+    lookahead_months: Annotated[int, Field(ge=1, strict=True)] = spec_field(
+        description="Number of future calendar months to check, excluding the current month.", unit="months"
+    )
+
+
 class CashAllocationPolicy(SpecModel):
     """Allocate spendable bank cash after monthly bills, keeping tax, cash and contribution reserves."""
 
@@ -3191,8 +3206,14 @@ class CashAllocationPolicy(SpecModel):
     cash_floor: _AllocationMoney = spec_field(0.0, description="Cash to keep before funding targets.", unit="currency")
     buffer_months: Annotated[float, Field(ge=0, allow_inf_nan=False)] = spec_field(
         0.0,
-        description="Keep this many months of the person's base and active recurring category spending.",
+        description="Keep this multiple of the person's actual monthly bills, including one-time spending and debt service.",
         unit="months",
+    )
+    liquidity: CashAllocationLiquidity | None = spec_field(
+        None,
+        description="Optional deterministic forecast of the peak scheduled cash shortfall through each upcoming bill "
+        "or earmark. Uses current recurring costs and scheduled income, expenses, contributions and known taxes. "
+        "See the cash flow section of the design notes for timing and forecast assumptions.",
     )
     reserve_ontario_tax: bool = spec_field(False, description="Retain a single estimate of Ontario income tax owed.")
     reserve_rrsp_fraction: _AllocationFraction = spec_field(

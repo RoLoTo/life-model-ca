@@ -79,6 +79,7 @@ Builds: `LifeModel`.
 | Field | Type | Unit | Default | Maps to | Description |
 |---|---|---|---|---|---|
 | `province` | `"ON"` |  | **required** |  |  |
+| `owner` | string (optional) |  | — |  | Taxpayer id. Required with more than one person. |
 | `settlement_dates` | map[integer → date] |  | **required** |  | Projected payment or refund date for each following-year settlement. |
 | `freeze_2026` | boolean |  | `False` |  | Explicitly carry the 2026 parameters forward in projections. |
 | `freeze_after` | integer (optional) |  | — |  | Use published parameters through this year and carry its rates forward in later years. |
@@ -87,6 +88,7 @@ Builds: `LifeModel`.
 | `estimate_registered_withholding` | boolean |  | `False` |  | Estimate non-Quebec lump-sum withholding on automatic withdrawals and scheduled payments without an explicit withholding amount. Each payment is treated as a separate request. |
 | `oas_recovery_thresholds` | map[integer → Decimal] |  | {} |  | Scenario OAS recovery thresholds by actual tax year, overriding the selected rate table. |
 | `opening_balances` | map[integer → [OpeningOntarioTaxBalance](#openingontariotaxbalance)] |  | {} |  | Outstanding prior-year personal tax balances keyed by tax year. |
+| `opening_allocation_marginal_rate` | number (optional) | fraction | — |  | Opening year's cash allocation rate carried from a simulation snapshot. |
 | `opening_amt_carryforwards` | map[integer → Decimal] | CAD | {} |  | Unrecovered prior-7-year federal AMT carryforward balances keyed by origin tax year. |
 
 ## OntarioTaxIndexation
@@ -1271,7 +1273,8 @@ Builds: `CashAllocationPolicy`.
 | `order` | `"after_tax_cost"` \\| list[string] |  | `"after_tax_cost"` |  | Rank by after-tax rate with cash as a cutoff, or give each target id in order. |
 | `targets` | list[[CashAllocationTarget](#cashallocationtarget)] (optional) |  | — |  | Configured targets. Omit to target all of this person's liabilities. |
 | `cash_floor` | number | currency | `0.0` |  | Cash to keep before funding targets. |
-| `buffer_months` | number | months | `0.0` |  | Keep this many months of the person's base and active recurring category spending. |
+| `buffer_months` | number | months | `0.0` |  | Keep this multiple of the person's actual monthly bills, including one-time spending and debt service. |
+| `liquidity` | [CashAllocationLiquidity](#cashallocationliquidity) (optional) |  | — |  | Optional deterministic forecast of the peak scheduled cash shortfall through each upcoming bill or earmark. Uses current recurring costs and scheduled income, expenses, contributions and known taxes. See the cash flow section of the design notes for timing and forecast assumptions. |
 | `reserve_ontario_tax` | boolean |  | `False` |  | Retain a single estimate of Ontario income tax owed. |
 | `reserve_rrsp_fraction` | Decimal | fraction | `0` |  | Fraction of the current tax year's planned RRSP contribution to retain. |
 | `reserves` | list[[CashAllocationReserve](#cashallocationreserve)] |  | [] |  | Dated earmarks protecting cash across all targets. |
@@ -1304,6 +1307,14 @@ An earmark held through the stated date, across the policy or for a single targe
 | `start` | date (optional) |  | — |  | First date the reserve applies, inclusive. |
 | `months` | list[integer] (optional) |  | — |  | Calendar months when this reserve applies (1–12). Omit for every month. |
 | `rrsp_fraction` | Decimal | fraction | `0` |  | Additional fraction of that tax year's planned RRSP contribution to retain. |
+
+## CashAllocationLiquidity
+
+Reserve projected cash shortfalls through dated bills and earmarks.
+
+| Field | Type | Unit | Default | Maps to | Description |
+|---|---|---|---|---|---|
+| `lookahead_months` | integer | months | **required** |  | Number of future calendar months to check, excluding the current month. |
 
 ## RothConversion
 

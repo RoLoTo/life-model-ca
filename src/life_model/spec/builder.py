@@ -1285,11 +1285,15 @@ class _Builder:
                 CashAllocationRunner,
                 CashAllocationTarget,
             )
+            from ..liquidity import CashAllocationLiquidity
 
             allocation = p.cash_allocation
             CashAllocationRunner.for_model(self.model, self.event_schedule())
             person.cash_allocation = CashAllocationPolicy(
-                **allocation.model_dump(exclude={"targets", "reserves"}),
+                **allocation.model_dump(exclude={"targets", "reserves", "liquidity"}),
+                liquidity=CashAllocationLiquidity(**allocation.liquidity.model_dump())
+                if allocation.liquidity
+                else None,
                 reserves=[CashAllocationReserve(**r.model_dump()) for r in allocation.reserves],
                 targets=None
                 if allocation.targets is None
@@ -1627,13 +1631,16 @@ def _populate(model: LifeModel, spec: s.HouseholdSpec) -> BuiltHousehold:
     if spec.meta.ontario_retirement_tax is not None:
         from ..tax.ontario_policy import OntarioRetirementPolicy
 
-        if len(built.people) != 1:
-            raise ValueError("Ontario retirement tax currently requires a single taxpayer")
         settings = spec.meta.ontario_retirement_tax
+        owner = settings.owner
+        if owner is None and len(built.people) == 1:
+            owner = next(iter(built.people))
+        if owner not in built.people:
+            raise ValueError("Ontario retirement tax requires an existing taxpayer as its owner")
         index = settings.indexation
         OntarioRetirementPolicy(
             model,
-            next(iter(built.people.values())),
+            built.people[owner],
             settings.settlement_dates,
             freeze_2026=settings.freeze_2026,
             freeze_after=settings.freeze_after,
@@ -1646,6 +1653,7 @@ def _populate(model: LifeModel, spec: s.HouseholdSpec) -> BuiltHousehold:
             opening_balances={
                 year: (item.balance, item.settles_on) for year, item in settings.opening_balances.items()
             },
+            opening_allocation_marginal_rate=settings.opening_allocation_marginal_rate,
             opening_amt_carryforwards=dict(settings.opening_amt_carryforwards),
         )
     return built

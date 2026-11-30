@@ -64,6 +64,8 @@ class OntarioTaxInputs:
     donations: Decimal = _ZERO
     net_capital_gain: Decimal = _ZERO
     amt_carryforward_available: Decimal = _ZERO
+    booked_interest: Decimal = _ZERO
+    automatic_rrif_minimums: Decimal = _ZERO
 
     def calculate(self, rrsp_deduction: Decimal) -> OntarioTax:
         return income_tax(
@@ -158,6 +160,7 @@ class OntarioRetirementPolicy:
         schedule=None,
         oas_recovery_thresholds: dict[int, Decimal] | None = None,
         opening_balances: dict[int, tuple[Decimal, date]] | None = None,
+        opening_allocation_marginal_rate: float | None = None,
         opening_amt_carryforwards: dict[int, Decimal] | None = None,
         indexation: tuple[int, Decimal] | None = None,
         payroll_indexation_pct: Decimal | None = None,
@@ -168,6 +171,7 @@ class OntarioRetirementPolicy:
         self.settlement_dates = dict(settlement_dates)
         self.oas_recovery_thresholds = dict(oas_recovery_thresholds or {})
         self.returns: dict[int, OntarioReturn] = {}
+        self.opening_allocation_marginal_rate = opening_allocation_marginal_rate
         self.opening_balances = {
             year: OntarioOpeningTax(year, due, balance)
             for year, (balance, due) in sorted((opening_balances or {}).items())
@@ -645,7 +649,7 @@ class OntarioRetirementPolicy:
         year = self.owner.model.year
         age = self.owner.age_in(year)
         gross = D(str(additional_income))
-        eligible = D(0)
+        eligible = booked_interest = automatic_rrif_minimums = D(0)
         for entry in self.owner.income.entries:
             if not entry.amount:
                 continue
@@ -656,12 +660,17 @@ class OntarioRetirementPolicy:
             if entry.income_type == IncomeType.QUALIFIED_DIVIDEND and source in _BROKERAGE_DIVIDEND_SOURCES:
                 # Included through working_income as Canadian eligible, non-eligible, or foreign dividends.
                 continue
+            amount = D(str(entry.amount))
             if entry.income_type == IncomeType.PRETAX_DISTRIBUTION and source.startswith(("RRSP ", "RRIF ")):
+                if source == "RRIF minimum":
+                    automatic_rrif_minimums += amount
                 if age >= 65 and source.startswith("RRIF "):
-                    eligible += D(str(entry.amount))
-            elif entry.income_type != IncomeType.INTEREST:
+                    eligible += amount
+            elif entry.income_type == IncomeType.INTEREST:
+                booked_interest += amount
+            else:
                 raise ValueError(f"Unsupported Ontario income: {entry.income_type.value} ({source})")
-            gross += D(str(entry.amount))
+            gross += amount
         if age >= 65:
             remaining = max(0.0, additional_income)
             for account in self.owner.canadian_deferred:
@@ -693,6 +702,8 @@ class OntarioRetirementPolicy:
             donations=facts.get("donations", D(0)),
             net_capital_gain=facts["net_capital_gain"],
             amt_carryforward_available=self.available_amt_carryforward(year),
+            booked_interest=booked_interest,
+            automatic_rrif_minimums=automatic_rrif_minimums,
         )
 
     def __call__(self, unit, **additional) -> TaxesDue:
@@ -725,41 +736,68 @@ class OntarioRetirementPolicy:
 
         return self._draft_return(TaxUnit.for_member(self.owner))
 
+    def settled_marginal_rate(self, year: int) -> float | None:
+        settled = self.returns.get(year)
+        if settled is None:
+            return None
+        deduction = self.rrsp_deductions.get(year, _ZERO)
+        return self._incremental_rate(settled.tax_inputs, deduction, settled.tax)
+
+    @staticmethod
+    def _incremental_rate(inputs: OntarioTaxInputs, deduction: Decimal, base: OntarioTax) -> float:
+        increment = D(100)
+        with_interest = replace(inputs, income=inputs.income + increment)
+        return float((with_interest.calculate(deduction).total - base.total) / increment)
+
+    def needs_allocation_draft(self) -> bool:
+        model = self.owner.model
+        return (
+            model.year == model.start_year
+            and model.year not in self.returns
+            and model.year - 1 not in self.returns
+            and self.opening_allocation_marginal_rate is None
+        )
+
     def projected_marginal_rate(self, *, draft: OntarioReturn | None = None) -> float:
         """Tax on the next $100 of ordinary income, as a fraction of the increment."""
         model = self.owner.model
         year = model.year
-        if year == model.start_year:
-            draft = (self.returns.get(year) or self.allocation_draft_return()) if draft is None else draft
-            inputs = draft.tax_inputs
-            deduction = self.rrsp_deductions.get(year, D(0))
-            base = draft.tax
-            if model.month < 12:
-                scale = D(12) / model.month
-                fields = (
-                    "income",
-                    "eligible_pension",
-                    "option_deduction",
-                    "salary",
-                    "repayable_ei",
-                    "noneligible_dividends",
-                    "eligible_dividends",
-                    "cpp_retirement",
-                    "oas_benefits",
-                    "net_capital_gain",
-                )
-                inputs = replace(inputs, **{name: getattr(inputs, name) * scale for name in fields})
-                base = inputs.calculate(deduction)
-        else:
-            settled = self.returns.get(year - 1)
-            if settled is None:
-                return 0.0
-            inputs = settled.tax_inputs
-            deduction = self.rrsp_deductions.get(year - 1, D(0))
-            base = settled.tax
-        increment = D(100)
-        with_interest = replace(inputs, income=inputs.income + increment)
-        return float((with_interest.calculate(deduction).total - base.total) / increment)
+        prior = self.settled_marginal_rate(year - 1)
+        if prior is not None:
+            return prior
+        if year != model.start_year:
+            return 0.0
+        if self.opening_allocation_marginal_rate is not None:
+            return self.opening_allocation_marginal_rate
+        if draft is None:
+            draft = self.returns.get(year) or self.allocation_draft_return()
+        inputs = draft.tax_inputs
+        deduction = self.rrsp_deductions.get(year, _ZERO)
+        has_ytd = any(
+            y == year
+            and (item.employment is not None or item.taxable_interest or item.cpp_retirement or item.oas_benefits)
+            for (y, _), item in self.statements.items()
+        )
+        elapsed = model.month if has_ytd else model.month - model.start_month + 1
+        scale = D(12) / elapsed
+        facts = draft.working_income
+        recurring = (
+            facts["salary"]
+            + facts.get("rental_net_income", _ZERO)
+            + facts.get("reported_interest", _ZERO)
+            + inputs.booked_interest
+        )
+        # Automatic minima catch up to the calendar month even in a partial opening year.
+        minimums_extra = inputs.automatic_rrif_minimums * (D(12) / model.month - 1)
+        inputs = replace(
+            inputs,
+            income=inputs.income + recurring * (scale - 1) + minimums_extra,
+            eligible_pension=inputs.eligible_pension + (minimums_extra if inputs.age >= 65 else _ZERO),
+            salary=inputs.salary + facts["salary"] * (scale - 1),
+            cpp_retirement=inputs.cpp_retirement * scale,
+            oas_benefits=inputs.oas_benefits * scale,
+        )
+        return self._incremental_rate(inputs, deduction, inputs.calculate(deduction))
 
     def cash_reserve_for_tax(self, *, draft: OntarioReturn | None = None) -> Decimal:
         """Payables to retain before making an optional principal payment from settled cash."""
