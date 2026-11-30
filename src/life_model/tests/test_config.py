@@ -5,6 +5,7 @@
 
 import unittest
 import warnings
+from unittest.mock import patch
 
 from ..config.config_manager import GlobalConfigManager
 from ..config.financial_config import FinancialConfig, default_financial_config, resolve_financial_config
@@ -29,6 +30,15 @@ class TestFinancialConfigApi(unittest.TestCase):
         config.reset_to_defaults()
         self.assertEqual(config.tax.state.tax_rate, 6.0)
         self.assertIsNone(config.scenario)
+
+    def test_packaged_loads_share_the_cache_but_not_mutable_values(self):
+        first = FinancialConfig()
+        first.tax.state.tax_rate = 99.0
+        with patch("life_model.config.financial_config.yaml.safe_load", side_effect=AssertionError("reparsed YAML")):
+            second = FinancialConfig()
+            first.reset_to_defaults()
+        self.assertEqual(first.tax.state.tax_rate, 6.0)
+        self.assertEqual(second.tax.state.tax_rate, 6.0)
 
     def test_resolve_prefers_explicit_config(self):
         explicit = FinancialConfig()

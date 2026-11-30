@@ -66,54 +66,66 @@ Each person owns collections of assets, liabilities and accounts. Ownership, inc
   they catch up to that month on a partial-year start. Lump withdrawals, option benefits and deductions,
   gains, dividends and other booked tax inputs keep their reported amounts. The fallback outside Ontario is 0%.
   An explicit order overrides rate ranking and the cash cutoff.
-- **Liquidity reserve:** Optional `cash_allocation.liquidity.lookahead_months` forecasts the
-  next N calendar months through the simulation horizon. It protects the largest positive prefix
-  sum of scheduled outflows minus scheduled inflows through the last upcoming bill. Active
-  earmarks enter that same timeline as outflows at their deadlines. An end-of-month earmark
-  follows the combined monthly bills. Amounts due beyond the window remain held in addition to
-  the projected peak. Only the RRSP portion of an earmark can overlap a scheduled RRSP contribution,
-  matched once by deduction year. The policy's undated RRSP fraction uses December 31 as its
-  deadline. The existing earmarks remain a minimum even when scheduled income reduces the
-  forecast. Add the cash floor, bill buffer and tax holdback to the larger amount. Apply the
-  same calculation with a target's extra earmarks. Check fundability after the forecast before
-  fixing the year's marginal rate.
-- **Liquidity forecast inputs:** Use the latest housing costs and scheduled debt payments,
-  amortize mortgages from current balances and apply scheduled purchase and renewal terms.
-  Monthly bridge billing uses the actual number of days in each forecast month. Active
-  Ontario rent and rental operating costs both follow their annual indexation. Use current
-  base and category spending, category year windows, scheduled base changes, and scheduled
-  one-time and recurring expenses. Regular jobs use current base pay and the latest booked
-  take-home ratio, or gross before the first paycheck. Apply scheduled job changes and retirements.
-  Pay already booked before an event remains available in that month. New salaries and pay
-  changes arrive before the month's bills. Self-employment uses current base receipts less expenses.
-  Corporate salary uses scheduled payroll inputs and local year-to-date totals. Canadian pensions
-  use their scheduled dates and indexation. Other defined-benefit pensions already in pay continue
-  at their current rate.
-- **Liquidity forecast inputs for dated cash:** Include scheduled gifts and contribution requests,
-  CAD-funded option exercises, purchases of foreign currency, reserve funding and principal releases,
-  bridge repayments and the cash portion of mortgage maturity payoffs. Bank contribution plans
-  assume their requests are fully funded. Fractional RRSP requests use booked deductions, stated
-  room additions, and the annual dollar cap less pension adjustments where earnings are still
-  unknown. Estimate fractional requests independently. Booked tax refunds offset later bills
-  without extending the forecast. Payables already covered by the holdback serve as dates without
-  adding a second outflow. When holding Ontario tax, a positive current draft balance also anchors
-  the forecast on its settlement date.
-- **Liquidity forecast limits:** Mortgage estimates use scheduled terms and a flat property-cost
-  base. For cash-sized purchases, estimate maximum financing consistent with the minimum down
-  payment. The forecast omits closing cash, implicit mortgage insurance for future purchases,
-  future home sales and rental conversions, new credit draws, general escalators, bonuses,
-  Social Security and new non-Canadian pension starts. Mortgage payoff funding reserves enough
-  for the settlement floor after applying direct replacement and any remaining credit. If later
-  obligations require cash above that floor, the forecast also reserves the entire unreplaced payoff
-  because settlement uses available bank cash before drawing on the bridge. Credit committed to
-  direct replacement is deducted from the remaining capacity of the same bridge. Bridge payoff
-  quotes use booked balances, subtract earlier projected repayments, and retain the regular
-  payment estimate through a partial repayment. Monthly-interest payoff quotes include only the
-  unbilled part of the payoff month.
-  Reserve releases use principal or the balance already booked at the forecast date. The forecast
-  excludes investment returns, planned sales and investment withdrawals, discretionary dividends,
-  and future unassessed tax except for the current Ontario draft anchor. Bank-specific and
-  contribution-room restrictions continue to apply at payment time.
+- The **liquidity reserve** option `cash_allocation.liquidity.lookahead_months` forecasts
+  the next N calendar months within the simulation. The forecast can reach past that window
+  to a scheduled RRSP contribution matched to an active earmark by deduction year. Through
+  the final bank-only obligation, reserve cash for projected bills net of scheduled inflows.
+  The waterfall spends the bank balance first, so ordinary deficits can drain cash needed
+  for an RRSP contribution, cash-funded closing, or other bank-only payment even when the
+  household has investments. Bills after that obligation can use the waterfall. Reduce their
+  peak cash need by the booked brokerage, TFSA, Canadian deferred and eligible corporate
+  balances available above withdrawal floors. Estimate deferred proceeds after withholding
+  when enabled. Corporate capacity starts with the amount eligible on the allocation date
+  and deducts amounts already assigned to scheduled dividends. With no bank-only obligation,
+  the same rule applies to the entire forecast. Payables covered by the tax holdback can
+  anchor the projection without a second outflow.
+- Active **earmarks** enter the forecast at their deadlines. An end-of-month
+  earmark follows the monthly bills. Earmarks outside the projected window are held in full.
+  Only an earmark's RRSP portion can overlap a scheduled RRSP request, once per deduction
+  year. A flat earmark that matches a closing's additional cash requirement and falls the
+  day before closing is counted once. Existing earmarks still set a minimum reserve.
+  Add the cash floor, bill buffer and tax holdback. Apply the same calculation with each
+  target's extra earmarks. When a target clears a liability, refresh the forecast for later
+  targets in the same pass. Keep the phase's tax estimate fixed.
+- For **regular income and expenses**, use the latest housing costs and scheduled debt payments.
+  Amortize mortgages from booked balances and apply scheduled purchase and renewal terms.
+  Monthly bridge billing uses the forecast month's actual days. Active Ontario rent and
+  rental costs follow their annual indexation. Use current base and category spending, category
+  year windows, scheduled base changes, and dated expenses. Regular jobs use current base pay
+  and the latest booked take-home ratio, or gross before the first paycheck. Pay already
+  booked before a scheduled job change remains available that month. Self-employment
+  uses current base receipts less expenses. Corporate salary uses scheduled payroll
+  inputs and projected year-to-date totals. Canadian pensions use their scheduled dates,
+  indexation and withholding. Vested defined-benefit pensions with monthly payments start
+  at the modeled commencement month with current accrued benefits and applicable reductions.
+- **Dated cash flows** include scheduled gifts, contribution requests, CAD-funded option
+  exercises, currency conversions and reserve transfers. Share-sale claims add cash on the
+  settlement date at the stated settlement FX rate after deducting fees from the sale proceeds, when paid to a spendable CAD
+  bank. Currency sales add the stated units times the CAD rate. Reserve releases use funded
+  principal or the balance already booked. Forecast fixed and year-to-date-target corporate
+  dividends using scheduled amounts, booked payments, and booked dividend capacity for capped
+  requests. Bank contribution plans assume requested amounts are funded. Fractional RRSP
+  requests estimate separately from booked deductions, stated room additions, and the
+  annual cap less pension adjustments where earnings remain unknown.
+- For **real estate**, project cash-funded closings from minimum required equity, stated costs,
+  configured transfer tax and the required retained cash. Estimate sale proceeds from the
+  booked or scheduled valuation, expected annual appreciation, selling costs, projected
+  mortgage principal and booked secured-line payoff quotes. Same-day sales can finance the
+  next purchase when scheduled first. Estimate the optional down payment from that day's
+  net proceeds. Remove sold property costs and apply scheduled Ontario rental conversions.
+  A last-day Ontario rental sale still includes that month's rent, operating and mortgage
+  payments. At mortgage maturity, apply direct replacement first and then remaining bridge
+  credit. Protect later cash needs above the bridge's settlement floor by keeping enough to
+  fund the unreplaced payoff in cash. Bridge payoff quotes use booked balances and deduct
+  earlier projected repayments. Monthly-interest quotes include only the unbilled part of
+  the payoff month.
+- The **forecast** uses booked balances and deterministic estimates. Sale
+  estimates use the expected rate in stochastic scenarios. It omits general escalators,
+  future implicit mortgage insurance, new credit draws, pension service accrual and
+  lump sums, bonuses, Social Security, investment returns, unscheduled asset sales,
+  registered withdrawals, dividends sized to taxable income, and future unassessed tax.
+  A positive current Ontario draft balance can anchor the forecast on its settlement date.
+  Bank-specific funding and contribution-room restrictions apply when payments execute.
 - **Year-end sweep:** An optional taxable `year_end` target at priority 15 sizes its December
   transfer after tax settlement and escalators. It can name a source bank. Each December phase
   computes its holdback once, before its first fundable target. Separately dated contribution

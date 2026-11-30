@@ -5,6 +5,7 @@ from pathlib import Path
 from life_model.checks import assert_conservation
 from life_model.config.financial_config import FinancialConfig
 from life_model.housing.closing import ClosingShortfall
+from life_model.model import EventKind
 from life_model.spec import HouseholdSpec, build_model, spec_from_model
 from life_model.tests.test_ontario_tax import scenario
 
@@ -102,6 +103,25 @@ class PrivateShareSaleTests(unittest.TestCase):
         )
         while not model.is_finished:
             model.step()
+        assert_conservation(model, monthly=True)
+
+    def test_forecast_credits_the_cad_receipt_only_at_settlement(self):
+        spec = sale_scenario()
+        spec["meta"]["start"] = "2026-11"
+        owner = spec["people"][0]
+        owner["accounts"].append({"kind": "brokerage", "id": "invest", "balance": 0, "growth_pct": 0})
+        owner["cash_allocation"] = {
+            "order": ["invest"],
+            "targets": [{"id": "invest"}],
+            "liquidity": {"lookahead_months": 3},
+        }
+        model = build(spec)
+        for _ in range(3):
+            model.step()
+        november, december, _ = model.event_log.of_kind(EventKind.CASH_ALLOCATION)
+        self.assertEqual(november.details["liquidity_reserve"], 31180)
+        self.assertEqual(december.details["liquidity_reserve"], 31180)
+        self.assertEqual(model.household.items["home"].down_payment, 70000)
         assert_conservation(model, monthly=True)
 
     def test_late_same_month_receipt_leaves_the_exact_dated_shortfall(self):

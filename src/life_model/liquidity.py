@@ -3,19 +3,24 @@
 from calendar import monthrange
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
+from decimal import Decimal
 from heapq import merge
 from itertools import takewhile
 from typing import NamedTuple
 
 from .account.bank import BankAccount
 from .account.cash_reserve import CashReserve
+from .account.private_shares import ShareSaleReceivable
+from .canada.land_transfer import residential_land_transfer_tax
 from .canada.payroll import YearToDate, monthly_pay
 from .canada.pensions import CanadianPension
+from .canada.rental_property import OntarioRental
 from .debt.terms import amortizing_payment, mortgage_rate_on_monthly_basis
 from .model import month_index, round_money
 from .tax.ontario import money
 from .tax.payments import SETTLEMENT_MONTH
+from .tax.registered_withholding import lump_sum_withholding
 from .work.job import _month
 
 
@@ -128,7 +133,7 @@ class _Mortgage:
         return paid
 
 
-def _bought_home(event):
+def _bought_home(event, down_payment):
     home = event.home
     price = home.purchase_price
     value = home.current_value if home.current_value is not None else price
@@ -143,7 +148,7 @@ def _bought_home(event):
     funding = event.cash_funding
     mortgage = None
     if funding is not None:
-        balance = min(float(funding.mortgage_limit), price - float(funding.minimum_down_payment))
+        balance = price - down_payment
         months, quoted, basis = funding.term_years * 12, funding.rate_pct, funding.rate_compounding
         payment, extra = None, 0.0
     elif terms is not None:
@@ -163,6 +168,14 @@ def _bought_home(event):
     return operating, mortgage
 
 
+class _CashClosing(NamedTuple):
+    payment: float
+    retained: float
+
+    def required_before(self, required_after: float) -> float:
+        return self.payment + max(self.retained, required_after)
+
+
 class _BridgedPayoff(NamedTuple):
     cash_due: float
     credit: float
@@ -176,76 +189,259 @@ class _BridgedPayoff(NamedTuple):
         return max(0.0, self.cash_due + self.cash_floor - self.credit)
 
 
-_HOUSING_ACTIONS = ("buy_home", "renew_mortgage", "pay_mortgage_at_maturity", "repay_bridge")
+_HOUSING_ACTIONS = {
+    "buy_home",
+    "renew_mortgage",
+    "pay_mortgage_at_maturity",
+    "repay_bridge",
+    "record_home_valuation",
+    "convert_home_to_ontario_rental",
+    "sell_home",
+}
+_CHANGE_ACTIONS = _HOUSING_ACTIONS | {"change_spending", "retire", "change_job"}
+_EXPENSE_ACTIONS = {"one_time_expense", "recurring_expense"}
+_CASH_ACTIONS = {
+    "rrsp_contribute",
+    "contribute",
+    "charitable_gift",
+    "reserve_cash",
+    "convert_currency",
+    "exercise_private_options",
+    "corporate_payroll",
+    "corporate_pay_dividend",
+}
+
+
+def _month_flows(schedule, year, month, person, cache):
+    """Compile schedule inputs once per month, invalidated when its queued events change."""
+    queued = schedule.events_in_month(year, month)
+    key = (person, year, month)
+    cached = cache.get(key)
+    if cached is not None and cached[0] is queued:
+        return cached[1]
+    flows = []
+    person_id = getattr(person, "spec_id", None)
+    add_expense = person.spending.add_expense
+    for occurrence in sorted(queued, key=lambda e: (e.stage != "pre_step", e.stage == "post_step", e.day or 1)):
+        source = getattr(occurrence, "spec_source", None)
+        actor = getattr(occurrence.event, "__self__", None)
+        sale = getattr(occurrence, "share_sale_settlement", None)
+        day = occurrence.day or 1
+        if sale is not None and sale.person == person_id:
+            flows.append((day, "settle_share_sale", sale))
+        elif isinstance(actor, (CanadianPension, CashReserve, ShareSaleReceivable)) and actor.owner is person:
+            flows.append((day, type(actor), actor))
+        elif source is not None and getattr(source, "person", None) == person_id:
+            action = getattr(source, "action", None)
+            if action in _EXPENSE_ACTIONS:
+                amount = source.amount if action == "one_time_expense" else source.amount_annual
+                flows.append((day, "bill", (occurrence.stage == "post_step", amount)))
+            elif action in _CHANGE_ACTIONS or action in _CASH_ACTIONS:
+                flows.append((day, action, source))
+        elif source is None and occurrence.event == add_expense and occurrence.event_args:
+            flows.append((day, "bill", (occurrence.stage == "post_step", occurrence.event_args[0])))
+    result = tuple(flows)
+    cache[key] = queued, result
+    return result
+
+
+def _closing_terms(event, on):
+    funding = event.cash_funding
+    price = Decimal(str(event.home.purchase_price))
+    costs = Decimal(str(funding.closing_costs))
+    if funding.land_transfer_tax is not None:
+        costs += residential_land_transfer_tax(price, on=on, jurisdiction=funding.land_transfer_tax)
+    down = max(funding.minimum_down_payment, event.home.purchase_price - funding.mortgage_limit)
+    return down, float(costs)
+
+
+def _waterfall_cash(person, when, scheduled_dividends):
+    """Estimate net cash from booked liquid balances above the waterfall floors."""
+    from .canada.corporation import shortfall_dividend_capacity
+    from .people.tax_unit import TaxUnit
+
+    unit = TaxUnit.for_member(person)
+    policy = getattr(person.model, "income_tax_policy", None)
+    capacity = 0.0
+    for source in unit.withdrawal_order[1:]:
+        if source == "pretax":
+            balances = [(m, sum(a.balance for a in m.canadian_deferred)) for m in unit.living_members]
+        elif source in ("brokerage", "tax_free"):
+            balances = [(m, unit._source_balance(m, source)) for m in unit.living_members]
+        elif source == "corporate_dividend" and policy is not None and policy.owner in unit.living_members:
+            available = float(shortfall_dividend_capacity(unit.living_members, when)) - scheduled_dividends
+            balances = [(policy.owner, available)]
+        else:
+            continue
+        available = min(
+            sum(max(0.0, balance - member.withdrawal_floors.get(source, 0.0)) for member, balance in balances),
+            max(0.0, sum(balance for _, balance in balances) - unit.withdrawal_floors.get(source, 0.0)),
+        )
+        if source == "pretax" and getattr(policy, "estimate_registered_withholding", False):
+            available -= float(lump_sum_withholding(Decimal(str(available))))
+        capacity += available
+    return capacity
+
+
+@dataclass
+class _ProjectedHome:
+    value: float
+    operating_cost: float
+    mortgage: _Mortgage | None
+    rental: OntarioRental | None = None
+    valuation_anchor: date | None = None
+    growth_rate: float | None = None
+
+    def rental_cost(self, year):
+        if self.rental is None:
+            return 0.0
+        rent, costs = self.rental.month_amounts(year)
+        return float(costs - rent)
 
 
 class _Housing:
     def __init__(self, person, housing, debts, *, horizon, dynamic):
         self.housing = housing
-        self.debts = {debt: paid for debt, paid in (debts or {}).items()}
+        self.debts = dict(debts or {})
         self.monthly_costs = {}
         bank = person.primary_bank_account
         self.can_draw = bank is not None and not bank.reserve
         self.bridge_payments = defaultdict(float)
-        self.rentals = []
+        self.selling_cost_pct = person.model.config.housing.selling_cost_percent
+        self.economy = person.model.economy
+        self.homes = {}
         self.rental_costs = {}
-        self.mortgages = {}
-        self.new_costs = {}
+        mortgages = []
         for home in person.homes:
             if home.sold:
                 continue
-            key = home.spec_id if getattr(home, "spec_id", None) is not None else id(home)
-            if home.ontario_rental is not None:
-                self.housing -= home.year_payment.get("rental_operating_cost", 0.0)
-                self.rentals.append(home.ontario_rental)
+            key = getattr(home, "spec_id", None) or id(home)
+            operating = sum(
+                home.year_payment.get(kind, 0.0)
+                for kind in ("property_tax", "home_insurance", "maintenance", "improvements", "hoa", "pmi")
+            )
+            self.housing -= operating + home.year_payment.get("rental_operating_cost", 0.0)
             mortgage = home.mortgage
+            projected_mortgage = None
             if mortgage is not None:
                 self.housing -= home.year_payment.get("mortgage", 0.0)
-                self.mortgages[key] = _Mortgage(
+                projected_mortgage = _Mortgage(
                     mortgage.principal,
                     mortgage.rate_pct,
                     mortgage.remaining_months,
                     mortgage.monthly_payment + mortgage.extra_principal_monthly,
                 )
+                mortgages.append(projected_mortgage)
+            self.homes[key] = _ProjectedHome(
+                home.home_value,
+                operating,
+                projected_mortgage,
+                home.ontario_rental,
+                home._appreciation_anchor,
+                home._value_yearly_increase_override,
+            )
 
-        self.flat_mortgage_cost = None
-        if not dynamic and all(m.balance >= horizon * m.payment for m in self.mortgages.values()):
-            self.flat_mortgage_cost = sum(m.payment for m in self.mortgages.values())
+        self.sale_month_cost = 0.0
+        self.flat_home_cost = None
+        if not dynamic and all(m.balance >= horizon * m.payment for m in mortgages):
+            self.flat_home_cost = sum(h.operating_cost for h in self.homes.values()) + sum(m.payment for m in mortgages)
+
+    def appreciate(self, year):
+        if not self.homes:
+            return
+        expected = self.economy.expected_rate("home_appreciation", year)
+        end = date(year, 12, 31)
+        first = date(year, 1, 1)
+        days = (date(year + 1, 1, 1) - first).days
+        for home in self.homes.values():
+            anchor = home.valuation_anchor
+            fraction = (end - anchor).days / days if anchor is not None and first < anchor <= end else 1
+            rate = home.growth_rate if home.growth_rate is not None else expected
+            multiplier = 1 + rate / 100
+            home.value *= multiplier**fraction if multiplier > 0 else max(0, multiplier)
 
     def monthly_cost(self, year, month):
         if year not in self.rental_costs:
-            self.rental_costs[year] = sum(
-                float(cost - rent) for rent, cost in (r.month_amounts(year) for r in self.rentals)
-            )
+            self.rental_costs[year] = sum(home.rental_cost(year) for home in self.homes.values())
         days = monthrange(year, month)[1] if self.debts else 0
-        if self.flat_mortgage_cost is not None:
+        if self.flat_home_cost is not None:
             key = (year, days)
             if key not in self.monthly_costs:
                 self.monthly_costs[key] = (
-                    self.housing + self.rental_costs[year] + self.flat_mortgage_cost + self.debt_cost(days)
+                    self.housing + self.flat_home_cost + self.rental_costs[year] + self.debt_cost(days)
                 )
             return self.monthly_costs[key]
-        return (
-            self.housing
-            + sum(self.new_costs.values())
-            + self.debt_cost(days)
-            + sum(mortgage.service() for mortgage in self.mortgages.values())
-            + self.rental_costs[year]
-        )
+        cost = self.housing + self.sale_month_cost + self.debt_cost(days) + self.rental_costs[year]
+        for home in self.homes.values():
+            cost += home.operating_cost
+            if home.mortgage is not None:
+                cost += home.mortgage.service()
+        return cost
 
     def debt_cost(self, days):
         return sum(debt.forecast_monthly_payment(paid, days=days) for debt, paid in self.debts.items())
 
-    def apply(self, source, items, on):
+    def apply(self, source, items, on, *, down_payment=None):
         action = source.action
         if action == "buy_home":
             key = source.home.id or id(source)
-            operating, mortgage = _bought_home(source)
-            self.new_costs[key] = operating
-            if mortgage is not None:
-                self.mortgages[key] = mortgage
+            operating, mortgage = _bought_home(source, down_payment)
+            growth = source.home.value_growth_pct
+            self.homes[key] = _ProjectedHome(
+                source.home.current_value or source.home.purchase_price,
+                operating,
+                mortgage,
+                valuation_anchor=on,
+                growth_rate=growth if isinstance(growth, (int, float)) else None,
+            )
+            return 0.0
+        if action == "repay_bridge":
+            line = items.get(source.bridge)
+            if line is None:
+                return 0.0
+            payoff = max(0.0, line.forecast_payoff_amount(on) - self.bridge_payments[line])
+            payment = payoff if source.amount is None else min(payoff, source.amount)
+            self.bridge_payments[line] += payment
+            if payment == payoff:
+                self.debts.pop(line, None)
+            return payment
+        projected = self.homes.get(source.home)
+        if projected is None:
+            return 0.0
+        mortgage = projected.mortgage
+        if action in ("record_home_valuation", "convert_home_to_ontario_rental"):
+            projected.value = float(source.market_value)
+            projected.valuation_anchor = on
+            if action == "convert_home_to_ontario_rental":
+                projected.rental = OntarioRental(
+                    on,
+                    source.monthly_rent,
+                    source.monthly_operating_cost,
+                    source.eligible_interest_fraction,
+                    source.annual_index_pct,
+                )
+                if source.annual_value_growth_pct is not None:
+                    projected.growth_rate = source.annual_value_growth_pct
+                self.rental_costs.clear()
+        elif action == "sell_home":
+            del self.homes[source.home]
+            self.rental_costs.clear()
+            last_day = on.day == monthrange(on.year, on.month)[1]
+            if source.canadian_rental_sale and last_day:
+                self.sale_month_cost += projected.operating_cost + projected.rental_cost(on.year)
+                if mortgage is not None:
+                    self.sale_month_cost += mortgage.service()
+            home = items.get(source.home)
+            secured = 0.0
+            if home is not None:
+                for line in home.person.home_equity_lines:
+                    if line.home is home:
+                        secured += max(0.0, line.sale_payoff_amount(on) - self.bridge_payments[line])
+                        self.debts.pop(line, None)
+            rate = self.selling_cost_pct if source.selling_cost_pct is None else source.selling_cost_pct
+            net = projected.value * (1 - rate / 100) - float(source.selling_cost_fixed) - secured
+            return (mortgage.balance if mortgage is not None else 0.0) - net
         elif action == "renew_mortgage":
-            mortgage = self.mortgages.get(source.home)
             if mortgage is not None:
                 paydown = source.principal_paydown
                 if source.target_principal is not None:
@@ -259,7 +455,7 @@ class _Housing:
                 )
                 return paydown
         elif action == "pay_mortgage_at_maturity":
-            mortgage = self.mortgages.pop(source.home, None)
+            projected.mortgage = None
             if mortgage is None or mortgage.balance <= 0:
                 return 0.0
             principal = mortgage.balance
@@ -275,29 +471,49 @@ class _Housing:
                 if credit > 0:
                     return _BridgedPayoff(payoff, credit, source.cash_floor)
             return payoff
-        elif action == "repay_bridge":
-            line = items.get(source.bridge)
-            if line is not None:
-                payoff = max(0.0, line.forecast_payoff_amount(on) - self.bridge_payments[line])
-                payment = payoff if source.amount is None else min(payoff, source.amount)
-                self.bridge_payments[line] += payment
-                if payment == payoff:
-                    self.debts.pop(line, None)
-                return payment
         return 0.0
 
 
 class LiquidityForecast:
     """Prefix cash requirements through scheduled bills and independent earmarks."""
 
-    def __init__(self, person, schedule, when, lookahead, housing, debts, *, holds_ontario_tax, cache):
+    def __init__(
+        self,
+        person,
+        schedule,
+        when,
+        lookahead,
+        housing,
+        debts,
+        *,
+        holds_ontario_tax,
+        cache,
+        schedule_cache,
+        deduction_years,
+    ):
         self.start = month_index(when.year, when.month)
-        self.end = min(self.start + lookahead, month_index(person.model.end_year, 12))
+        horizon = month_index(person.model.end_year, 12)
+        self.end = min(self.start + lookahead, horizon)
+        # An existing RRSP earmark is a commitment even when its payment falls beyond
+        # the rolling window. Protect it through the scheduled use of those funds.
+        if deduction_years:
+            through = min(horizon, month_index(max(deduction_years) + 1, 12))
+            for index in range(self.end + 1, through + 1):
+                if any(
+                    action == "rrsp_contribute" and source.deduction_year in deduction_years
+                    for _, action, source in _month_flows(schedule, *_period(index), person, schedule_cache)
+                ):
+                    self.end = index
         self.person = person
         self.when = when
         self.housing = housing, debts
         self.flows = defaultdict(list)
         self.anchors = []
+        self.bank_bills = []
+        self.closings = {}
+        self.closing_earmarks = defaultdict(float)
+        self.waterfall_cash = None
+        self.scheduled_dividends = 0.0
         self.dynamic_deadlines = []
         self.changes = defaultdict(list)
         self.rrsp = defaultdict(float)
@@ -305,12 +521,13 @@ class LiquidityForecast:
         self.period_flows = []
         self.projected_through = self.start
         self.projection = None
-        self.has_bridged_payoff = False
+        self.has_cash_checkpoint = False
         self.dynamic_housing = False
+        self.has_sale = False
         self.items = getattr(getattr(person.model, "household", None), "items", {})
         tax = getattr(person.model, "income_tax_policy", None)
         tax = tax if getattr(tax, "owner", None) is person else None
-        self._schedule_flows(schedule, tax, cache)
+        self._schedule_flows(schedule, tax, cache, schedule_cache)
         if tax is not None:
             for entry in tax.tax_settlements():
                 balance = float(entry.balance - entry.amount_settled)
@@ -336,13 +553,43 @@ class LiquidityForecast:
         person = self.person
         spending = person.spending
         housing = _Housing(person, *self.housing, horizon=self.end - self.start, dynamic=self.dynamic_housing)
+        if self.has_sale and self.when.month == 12 and person.model.current_stage != "on_year_end":
+            housing.appreciate(self.when.year)
         jobs = {
             getattr(job, "spec_id", None) or id(job): _JobPay.current(job) for job in person.jobs if not job.retired
         }
         retires = person.get_period_at_age(person.retirement_age)
-        pension_cash = sum(
-            pension.get_annual_benefit() / 12 for pension in person.pensions if pension.commencement_factor is not None
+        scheduled_retirement = (
+            min(
+                (
+                    _period(index + 1)
+                    for index, changes in self.changes.items()
+                    if any(source.action == "retire" for _, source in changes)
+                ),
+                default=None,
+            )
+            if person.pensions
+            else None
         )
+        pensions = []
+        for pension in person.pensions:
+            if pension.paid_out or not pension.is_vested or pension.lump_sum:
+                continue
+            start = person.get_period_at_age(pension.start_age) if pension.start_age is not None else retires
+            factor = pension.commencement_factor
+            if factor is None:
+                if pension.start_age is None and scheduled_retirement is not None:
+                    start = min(start, scheduled_retirement)
+                start_age = (month_index(*start) - month_index(person.birth_year, person.birth_month)) / 12
+                factor = (
+                    1.0
+                    if pension.is_survivor_stream
+                    else (pension.early_retirement_factor(start_age) * pension.survivor_factor())
+                )
+            else:
+                start = (self.when.year, self.when.month)
+            pensions.append((start, pension.benefit_amount * factor / 12))
+
         contributed = {}
         base_spending = spending.month_base()
         category_costs = {
@@ -353,12 +600,19 @@ class LiquidityForecast:
             period = _period(index)
             year, month = period
             gross, net = _wages(jobs, retires, period) if jobs else (0.0, 0.0)
+            housing.sale_month_cost = 0.0
+            pension_cash = sum(amount for start, amount in pensions if period >= start)
             flows = list(self.flows.get(index, ()))
             if net or pension_cash:
                 flows.append((0, -net - pension_cash))
             stopped = {}
             jobs_changed = False
+            same_day_sale = 0.0
+            change_day = None
             for day, source in self.changes.get(index, ()):
+                if change_day != day:
+                    same_day_sale = 0.0
+                    change_day = day
                 action = source.action
                 if action == "change_spending":
                     if source.amount_annual is not None:
@@ -375,21 +629,37 @@ class LiquidityForecast:
                     if severance:
                         flows.append((day, -severance))
                 else:
-                    amount = housing.apply(source, self.items, date(year, month, day))
+                    on = date(year, month, day)
+                    if action == "buy_home" and source.cash_funding is not None:
+                        down, costs, retained = self.closings[source.home.id or id(source)]
+                        funding = source.cash_funding
+                        from_sale = max(0.0, same_day_sale - costs - retained)
+                        extra = from_sale * funding.down_payment_fraction + funding.extra_down_payment
+                        down = min(source.home.purchase_price, max(down, extra))
+                        housing.apply(source, self.items, on, down_payment=down)
+                        amount = _CashClosing(down + costs, retained)
+                        same_day_sale = max(0.0, same_day_sale - amount.payment)
+                    else:
+                        amount = housing.apply(source, self.items, on)
+                    if action == "sell_home":
+                        same_day_sale += max(0.0, -amount)
                     if amount:
                         flows.append((day, amount))
-                        self.anchors.append((index, day))
-                        self.has_bridged_payoff |= isinstance(amount, _BridgedPayoff)
+                        if action != "sell_home" or amount > 0:
+                            self._anchor(index, day, bank_only=action != "sell_home")
+                            self.has_cash_checkpoint |= isinstance(amount, (_BridgedPayoff, _CashClosing))
             if jobs_changed:
                 gross_end, net_end = _wages(stopped | jobs, retires, period)
                 flows.append((31.5, net - net_end))
                 gross = gross_end
             contributions = sum(_plan_amounts(self.plans, year, month, gross, contributed)) if self.plans else 0.0
             if contributions > 0:
-                self.anchors.append((index, 32))
+                self._anchor(index, 32, bank_only=True)
             flows.append((32, base_spending + category_costs[year] + housing.monthly_cost(year, month) + contributions))
             if len(flows) > 1:
                 flows.sort(key=lambda flow: flow[0])
+            if self.has_sale and month == 12:
+                housing.appreciate(year)
             yield [((index, day), amount) for day, amount in flows]
 
     def reserve(self, earmarks, *, draft_payable_on=None):
@@ -397,11 +667,17 @@ class LiquidityForecast:
         overlays = []
         beyond_window = 0.0
         covered = self.rrsp.copy()
+        closing_overlap = self.closing_earmarks.copy()
         for until, amount, deduction_year in sorted(earmarks, key=lambda earmark: earmark.until):
             if deduction_year is not None:
                 overlap = min(amount, covered[deduction_year])
                 amount -= overlap
                 covered[deduction_year] -= overlap
+            else:
+                closing_amount = closing_overlap.get(until, 0.0)
+                if closing_amount and round_money(amount) == round_money(closing_amount):
+                    amount = 0.0
+                    closing_overlap.pop(until)
             if amount <= 0:
                 continue
             index = month_index(until.year, until.month)
@@ -426,15 +702,23 @@ class LiquidityForecast:
             self.projected_through = through
             last = max(last, max(self.anchors, default=(self.start, 0)))
         flows = merge(self.period_flows, overlays, key=lambda flow: flow[0]) if overlays else self.period_flows
-        if self.has_bridged_payoff:
-            # Walk back from the final obligation to size the cash needed on each side of a payoff.
+        last_bank_bill = max((*self.bank_bills, *(key for key, _ in overlays)), default=(self.start, 0))
+        if last > last_bank_bill and self.waterfall_cash is None:
+            self.waterfall_cash = _waterfall_cash(self.person, self.when, self.scheduled_dividends)
+        fallback = self.waterfall_cash if last > last_bank_bill else 0.0
+        if self.has_cash_checkpoint or fallback:
+            # Cash is spent first through a bank-only bill. Only the subsequent bills can
+            # be covered by drawing the waterfall when bank cash reaches zero.
             required = 0.0
-            for _, amount in reversed(list(takewhile(lambda flow: flow[0] <= last, flows))):
-                if isinstance(amount, _BridgedPayoff):
+            for key, amount in reversed(list(takewhile(lambda flow: flow[0] <= last, flows))):
+                if fallback and key <= last_bank_bill:
+                    required = max(0.0, required - fallback)
+                    fallback = 0.0
+                if isinstance(amount, (_BridgedPayoff, _CashClosing)):
                     required = amount.required_before(required)
                 else:
                     required = max(0.0, required + amount)
-            return beyond_window + required
+            return beyond_window + max(0.0, required - fallback)
         net = peak = 0.0
         for key, amount in flows:
             if key > last:
@@ -443,55 +727,49 @@ class LiquidityForecast:
             peak = max(peak, net)
         return beyond_window + peak
 
-    def _schedule_flows(self, schedule, tax, cache):
+    def _schedule_flows(self, schedule, tax, cache, schedule_cache):
         payrolls = {}
+        dividends = {}
         person = self.person
-        change_actions = {
-            "change_spending",
-            "retire",
-            "change_job",
-            "buy_home",
-            "renew_mortgage",
-            "pay_mortgage_at_maturity",
-            "repay_bridge",
-        }
         for index in range(self.start + 1, self.end + 1):
             year, month = _period(index)
-            queued = schedule.events_in_month(year, month)
-            if not queued:
-                continue
-            for occurrence in sorted(queued, key=lambda e: (e.stage != "pre_step", e.stage == "post_step", e.day or 1)):
-                source = getattr(occurrence, "spec_source", None)
-                pension = getattr(occurrence.event, "__self__", None)
-                if isinstance(pension, CanadianPension) and pension.owner is person and tax is not None:
-                    on = occurrence.event_args[0]
+            for day, action, source in _month_flows(schedule, year, month, person, schedule_cache):
+                if action is CanadianPension and tax is not None:
                     # Increases at age 75 can start partway through the calendar year.
                     after_75 = (year, month) > (person.birth_year + 75, person.birth_month)
-                    key = (pension, year, after_75)
+                    key = (source, year, after_75)
                     if key not in cache:
                         cache[key] = float(
-                            pension.monthly_payment(on, rate_year=tax.rate_year(year)) - pension.monthly_withholding
+                            source.monthly_payment(date(year, month, day), rate_year=tax.rate_year(year))
+                            - source.monthly_withholding
                         )
-                    self.flows[index].append((on.day, -cache[key]))
-                if source is None:
-                    if isinstance(pension, CashReserve) and pension.owner is person:
-                        self.flows[index].append(((occurrence.day or 1) - 0.5, -pension.balance))
-                    if occurrence.event == person.spending.add_expense and occurrence.event_args:
-                        bill_index = index + (occurrence.stage == "post_step")
-                        if bill_index <= self.end:
-                            self._outflow(bill_index, 32, occurrence.event_args[0])
-                    continue
-                if getattr(source, "person", None) != getattr(person, "spec_id", None):
-                    continue
-                day = occurrence.day or 1
-                action = getattr(source, "action", None)
-                if action in ("one_time_expense", "recurring_expense"):
-                    self._outflow(index, 32, source.amount if action == "one_time_expense" else source.amount_annual)
-                elif action in change_actions:
+                    self.flows[index].append((day, -cache[key]))
+                elif action is CashReserve:
+                    self.flows[index].append((day - 0.5, -source.balance))
+                elif action is ShareSaleReceivable and not source.settled and isinstance(source.bank, BankAccount):
+                    self.flows[index].append((day, -float(money(source.foreign_net * source.settlement_fx))))
+                elif action == "settle_share_sale" and isinstance(self.items.get(source.bank), BankAccount):
+                    net = money(source.quantity * source.price) - source.fees
+                    self.flows[index].append((day, -float(money(net * source.settlement_fx))))
+                elif action == "bill":
+                    post_step, amount = source
+                    if index + post_step <= self.end:
+                        self._outflow(index + post_step, 32, amount, bank_only=False)
+                elif action in _CHANGE_ACTIONS:
                     self.changes[index].append((day, source))
                     self.dynamic_housing |= action in _HOUSING_ACTIONS
+                    self.has_sale |= action == "sell_home"
+                    if action == "buy_home" and source.cash_funding is not None:
+                        on = date(year, month, day)
+                        down, costs = _closing_terms(source, on)
+                        # The allocator's ordinary floor is held separately from this forecast.
+                        retained = max(0.0, source.cash_funding.cash_floor - person.cash_allocation.cash_floor)
+                        self.closings[source.home.id or id(source)] = down, costs, retained
+                        self.closing_earmarks[on - timedelta(days=1)] += down + costs + retained
                     if (
-                        action in ("repay_bridge", "pay_mortgage_at_maturity")
+                        action in ("repay_bridge", "pay_mortgage_at_maturity", "sell_home")
+                        or action == "buy_home"
+                        and source.cash_funding is not None
                         or action == "renew_mortgage"
                         and (source.principal_paydown or source.target_principal is not None)
                     ):
@@ -515,13 +793,35 @@ class LiquidityForecast:
                         )
                     pay, payrolls[payroll_key] = cache[key]
                     self.flows[index].append((day, -float(pay.net)))
-                else:
+                elif action == "corporate_pay_dividend" and tax is not None:
+                    if source.taxable_income_target is not None:
+                        continue
+                    corp = self.items[source.corporation]
+                    key = (corp, year)
+                    paid = dividends.get(key, corp.calendar_dividends_paid.get(year, Decimal(0)))
+                    amount = max(Decimal(0), source.amount - paid) if source.year_to_date_target else source.amount
+                    if source.up_to_available:
+                        available = corp.dividend_capacity(
+                            date(year, month, day), redeem_investments=source.redeem_investments
+                        )
+                        remaining = max(Decimal(0), available - dividends.get(corp, Decimal(0)))
+                        amount = min(amount, remaining)
+                    dividends[key] = paid + amount
+                    dividends[corp] = dividends.get(corp, Decimal(0)) + amount
+                    self.flows[index].append((day, -float(amount)))
+                    self.scheduled_dividends += float(amount)
+                elif action in _CASH_ACTIONS:
                     self._scheduled_cash_event(source, index, day, year)
 
-    def _outflow(self, index, day, amount):
+    def _anchor(self, index, day, *, bank_only):
+        self.anchors.append((index, day))
+        if bank_only:
+            self.bank_bills.append((index, day))
+
+    def _outflow(self, index, day, amount, *, bank_only=True):
         if amount:
             self.flows[index].append((day, float(amount)))
-            self.anchors.append((index, day))
+            self._anchor(index, day, bank_only=bank_only)
 
     def _scheduled_cash_event(self, source, index, day, year):
         action = getattr(source, "action", None)
@@ -532,13 +832,17 @@ class LiquidityForecast:
                 if amount is None and account is not None and account.room is not None:
                     amount = account.room.forecast_contribution(source.deduction_year, year, source.room_fraction)
                 self.rrsp[source.deduction_year] += float(amount or 0)
-            self._outflow(index, day, amount)
+            self._outflow(index, day, amount, bank_only=action != "charitable_gift")
             if action == "reserve_cash" and self.in_window(source.release_on):
                 # The principal becomes spendable again. Ignore interest and any funding cap.
                 release = source.release_on
                 self.flows[month_index(release.year, release.month)].append((release.day - 0.5, -float(amount)))
-        elif action == "convert_currency" and source.direction == "buy_foreign":
-            self._outflow(index, day, money(source.units * source.cad_rate))
+        elif action == "convert_currency":
+            cash = money(source.units * source.cad_rate)
+            if source.direction == "buy_foreign":
+                self._outflow(index, day, cash)
+            elif isinstance(bank := self.items.get(source.bank), BankAccount) and not bank.reserve:
+                self.flows[index].append((day, -float(cash)))
         elif action == "exercise_private_options" and isinstance(self.items.get(source.bank), BankAccount):
             grant = self.items.get(source.grant)
             if grant is not None:

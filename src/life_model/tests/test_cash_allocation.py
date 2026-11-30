@@ -820,6 +820,105 @@ class TestLiquidityReview(unittest.TestCase):
         built.model.step()
         return allocations(built)[0].details
 
+    def test_sale_proceeds_and_removed_home_bills_fund_later_contribution(self):
+        raw = self.raw()
+        raw["people"][0]["housing"][0]["expenses"] = {"hoa_monthly": 100}
+        raw["events"] = [
+            {
+                "action": "sell_home",
+                "home": "home",
+                "person": "alex",
+                "selling_cost_pct": 0,
+                "canadian_principal_residence": True,
+                "at": {"year": 2026, "month": 2, "day": 1},
+            }
+        ]
+        self.rrsp(raw, month=3)
+        self.assertEqual(self.first(raw)["liquidity_reserve"], 0)
+
+    def test_same_day_sale_can_fund_a_cash_closing(self):
+        raw = self.raw()
+        raw["events"] = [
+            {
+                "action": "sell_home",
+                "home": "home",
+                "person": "alex",
+                "selling_cost_pct": 0,
+                "same_day_order": -1,
+                "canadian_principal_residence": True,
+                "at": {"year": 2026, "month": 2, "day": 1},
+            },
+            {
+                "action": "buy_home",
+                "person": "alex",
+                "home": {"kind": "home", "id": "new-home", "purchase_price": 200000, "expenses": {}},
+                "cash_funding": {
+                    "closing_costs": 1000,
+                    "cash_floor": 10000,
+                    "minimum_down_payment": 40000,
+                    "mortgage_limit": 160000,
+                    "term_years": 20,
+                    "rate_pct": 0,
+                },
+                "at": {"year": 2026, "month": 2, "day": 1},
+            },
+        ]
+        built = build(raw)
+        built.model.step()
+        self.assertEqual(allocations(built)[0].details["liquidity_reserve"], 0)
+        self.assertEqual(built.items["bank"].balance, 0)
+        built.model.step()
+        self.assertTrue(built.items["home"].sold)
+        self.assertEqual(built.items["new-home"].down_payment, 70000)
+        assert_conservation(built.model, monthly=True)
+
+    def test_forecasts_first_pension_payment_at_the_commencement_age(self):
+        from ..account.pension import Pension
+
+        raw = self.raw()
+        raw["people"][0]["housing"] = []
+        self.rrsp(raw, amount=10000, month=3)
+        built = build(raw)
+        owner = built.people["alex"]
+        Pension(owner, company="Example", vesting_years=0, benefit_annual=12000, start_age=40.125)
+        built.model.step()
+        # First payment is in March, before the dated contribution.
+        self.assertEqual(allocations(built)[0].details["liquidity_reserve"], 9000)
+
+    def test_liquid_assets_cover_regular_bills_after_the_last_bank_only_bill(self):
+        raw = self.raw()
+        person = raw["people"][0]
+        person["housing"] = []
+        person["spending"]["amount_annual"] = 12000
+        next(a for a in person["accounts"] if a["id"] == "tfsa").update(balance=10000, growth_pct=0)
+        raw["events"] = [
+            {
+                "action": "one_time_expense",
+                "person": "alex",
+                "amount": 2000,
+                "at": {"year": 2026, "month": 5, "day": 1},
+            }
+        ]
+        self.rrsp(raw, month=3)
+        self.assertEqual(self.first(raw)["liquidity_reserve"], 31000)
+        built = build(raw)
+        built.people["alex"].withdrawal_floors["tax_free"] = 10000
+        built.model.step()
+        self.assertEqual(allocations(built)[0].details["liquidity_reserve"], 36000)
+
+    def test_second_target_sees_payoff_in_forecast(self):
+        raw = self.raw()
+        person = raw["people"][0]
+        person["housing"][0]["mortgage"].pop("prepayment_privilege")
+        person["accounts"][0]["balance"] = 200000
+        person["cash_allocation"].update(order=["home", "invest"], targets=[{"id": "home"}, {"id": "invest"}])
+        self.rrsp(raw, month=5)
+        built = build(raw)
+        built.model.step()
+        self.assertEqual(built.items["home"].mortgage.principal, 0)
+        self.assertEqual(built.items["bank"].balance, 30000)
+        assert_conservation(built.model, monthly=True)
+
     def test_bridge_payment_in_buffer_and_forecast(self):
         raw = self.raw(buffer_months=2)
         raw["people"][0]["debts"] = [

@@ -1045,9 +1045,12 @@ def _compile_private_share_sale(builder: "_Builder", person, event: s.SellPrivat
         receipt.settle()
 
     disposition = _life_event(on.year, _name(event, f"{person.name} sells private shares"), event, sell)
+    if due == on:
+        disposition.share_sale_settlement = event
     if due == on or due.year > builder.model.end_year:
         return [disposition]
     settlement = LifeEvent(due.year, f"Settle private share sale {event.id}", settle, month=due.month, day=due.day)
+    settlement.share_sale_settlement = event
     settlement.same_day_priority = -1
     return [disposition, settlement]
 
