@@ -28,6 +28,9 @@ A liability has a balance, an interest rate and an after-tax cost that reflects 
 ### Accounts
 
 Accounts follow `FinancialAccount`: `deposit`, `withdraw` and `balance`, with growth on `Investment` and contribution room on `TaxAdvantagedAccount`. Every account the allocator or the waterfall may use must work through that interface.
+`CashFundingSource.funding_quotes()` exposes the spendable proceeds and after-tax cost of drawing
+cash. Financial accounts and corporate distributions use the same interface. A position with
+several withdrawal buckets can quote each one separately.
 
 ### People
 
@@ -65,7 +68,32 @@ Each person owns collections of assets, liabilities and accounts. Ownership, inc
   income use elapsed projection months. Automatic RRIF minimums use the calendar month because
   they catch up to that month on a partial-year start. Lump withdrawals, option benefits and deductions,
   gains, dividends and other booked tax inputs keep their reported amounts. The fallback outside Ontario is 0%.
-  An explicit order overrides rate ranking and the cash cutoff.
+  An explicit order overrides rate ranking and the bank-rate cutoff on genuine surplus.
+- With liquidity enabled, cash inside the projected ordinary-bill requirement
+  has a **replacement cost**. Walk the configured withdrawal tiers above their floors and quote the
+  cheapest eligible balances within each tier. Permit a transfer into that cash only as far as the
+  tiers whose cost the target exceeds. A target must also beat the bank rate on replacement cash.
+  Compare cash beyond projected needs with the bank rate. The economic forecast runs through the
+  look-ahead window even in months without a dated obligation. The bank-only reserve remains binding.
+  Compare replacement rates to one basis point. This treats one-time draw taxes as a first-year cost
+  alongside one year of expected net growth, without modeling reinvestment or a future sale.
+- The **funding quotes** use expected net growth and the position's tax treatment. TFSA and
+  qualified Roth cash gives up sheltered growth. Brokerage uses booked average embedded gains
+  and the marginal capital-gains rate. Fixed income includes lost net yield, redemption
+  penalties and tax on embedded interest or gains. Deferred accounts include lost growth plus
+  the positive difference between tax at the replacement bracket and the planned withdrawal
+  bracket, scaled per after-tax dollar. Withholding reduces the cash available at payment time.
+  For Ontario, estimate the planned registered bracket at the scheduled registered-income
+  target, before dividends fill the remaining bracket. Price replacement at the full
+  taxable-income target, reconstructing its ordinary-income and dividend mix. Use the highest
+  ordinary marginal estimate among the projected tax years. This uses $100 tax increments
+  and configured year-specific rates. It does not project the exact draw date, all future
+  credits, OAS recovery or which later withdrawal is displaced. Without targets, use the
+  allocation marginal rate for both brackets. Outside Ontario, use current modeled tax for
+  the marginal preview and assume no planned bracket difference. Corporate quotes use the
+  shareholder's marginal dividend tax plus expected deposit yield after nonrefundable
+  corporate interest tax. Booked eligible corporate capacity excludes committed forecast debits.
+  Prescribed penalties and tracked basis modify the estimates for US retirement accounts.
 - The **liquidity reserve** option `cash_allocation.liquidity.lookahead_months` forecasts
   the next N calendar months within the simulation. The forecast can reach past that window
   to a scheduled RRSP contribution matched to an active earmark by deduction year. Through
@@ -73,20 +101,18 @@ Each person owns collections of assets, liabilities and accounts. Ownership, inc
   The waterfall spends the bank balance first, so ordinary deficits can drain cash needed
   for an RRSP contribution, cash-funded closing, or other bank-only payment even when the
   household has investments. Bills after that obligation can use the waterfall. Reduce their
-  peak cash need by the booked brokerage, TFSA, Canadian deferred and eligible corporate
-  balances available above withdrawal floors. Estimate deferred proceeds after withholding
-  when enabled. Corporate capacity starts with the amount eligible on the allocation date
-  and deducts amounts already assigned to scheduled dividends. With no bank-only obligation,
+  peak cash need by booked funding quotes above withdrawal floors. Emergency reserves
+  stay out of that basic capacity forecast. They can still quote a cost for replacement cash at their place in the waterfall. With no bank-only obligation,
   the same rule applies to the entire forecast. Payables covered by the tax holdback can
   anchor the projection without a second outflow.
 - Active **earmarks** enter the forecast at their deadlines. An end-of-month
   earmark follows the monthly bills. Earmarks outside the projected window are held in full.
   Only an earmark's RRSP portion can overlap a scheduled RRSP request, once per deduction
-  year. A flat earmark that matches a closing's additional cash requirement and falls the
-  day before closing is counted once. Existing earmarks still set a minimum reserve.
+  year. A flat earmark ending the day before a cash-funded closing overlaps the closing's
+  modeled cash requirement up to the smaller amount. Existing earmarks still set a minimum reserve.
   Add the cash floor, bill buffer and tax holdback. Apply the same calculation with each
   target's extra earmarks. When a target clears a liability, refresh the forecast for later
-  targets in the same pass. Keep the phase's tax estimate fixed.
+  targets in the same pass and update the logged reserve and surplus. Keep the phase's tax estimate fixed.
 - For **regular income and expenses**, use the latest housing costs and scheduled debt payments.
   Amortize mortgages from booked balances and apply scheduled purchase and renewal terms.
   Monthly bridge billing uses the forecast month's actual days. Active Ontario rent and
@@ -100,30 +126,40 @@ Each person owns collections of assets, liabilities and accounts. Ownership, inc
   at the modeled commencement month with current accrued benefits and applicable reductions.
 - **Dated cash flows** include scheduled gifts, contribution requests, CAD-funded option
   exercises, currency conversions and reserve transfers. Share-sale claims add cash on the
-  settlement date at the stated settlement FX rate after deducting fees from the sale proceeds, when paid to a spendable CAD
-  bank. Currency sales add the stated units times the CAD rate. Reserve releases use funded
+  settlement date at the stated settlement FX rate after deducting fees from the sale
+  proceeds, when paid to a spendable CAD bank. Currency sales add the stated units times the CAD rate. Reserve releases use funded
   principal or the balance already booked. Forecast fixed and year-to-date-target corporate
-  dividends using scheduled amounts, booked payments, and booked dividend capacity for capped
-  requests. Bank contribution plans assume requested amounts are funded. Fractional RRSP
+  dividends using scheduled amounts and booked payments. Capped requests account for
+  corporate withdrawal floors, open payables, booked unaccrued tax across fiscal year-end,
+  and preceding scheduled employer payroll cost, gifts, dividends and negative operating cash.
+  Same-day fixed and dynamic flows follow the event sequence. Unbooked taxable receipts use
+  incremental taxes at forecast receipt, based on booked tax inputs and scheduled RRSP
+  deductions where available. A future Ontario year starts from its own rates and the known
+  taxable receipts in the projection. Share-sale gain uses booked average basis where available,
+  and a taxable home sale uses projected basis and disposition costs. Settled or booked income
+  already appears in the tax forecast or the allocator's tax holdback. Bank contribution plans assume requested amounts are funded. Fractional RRSP
   requests estimate separately from booked deductions, stated room additions, and the
   annual cap less pension adjustments where earnings remain unknown.
 - For **real estate**, project cash-funded closings from minimum required equity, stated costs,
   configured transfer tax and the required retained cash. Estimate sale proceeds from the
-  booked or scheduled valuation, expected annual appreciation, selling costs, projected
-  mortgage principal and booked secured-line payoff quotes. Same-day sales can finance the
+  lower of the booked or scheduled valuation and its expected value. Include selling costs,
+  projected mortgage principal and secured-line payoffs. Same-day sales can finance the
   next purchase when scheduled first. Estimate the optional down payment from that day's
-  net proceeds. Remove sold property costs and apply scheduled Ontario rental conversions.
+  net proceeds and cap extra down payments by the cash available from the sale. Remove sold property costs and apply scheduled Ontario rental conversions.
   A last-day Ontario rental sale still includes that month's rent, operating and mortgage
   payments. At mortgage maturity, apply direct replacement first and then remaining bridge
-  credit. Protect later cash needs above the bridge's settlement floor by keeping enough to
-  fund the unreplaced payoff in cash. Bridge payoff quotes use booked balances and deduct
-  earlier projected repayments. Monthly-interest quotes include only the unbilled part of
-  the payoff month.
+  credit. Bridge payoff quotes include dated draws, the maximum draw at cash-first maturity,
+  and earlier repayments. Forecast additional interest on those changes using actual days/365.
+  At a linked sale or full repayment, excess cash used at maturity reduces the later payoff
+  by the same amount. Count that cash once unless a bank-only payment intervenes.
+  Monthly-interest quotes include the unbilled part of the payoff month.
 - The **forecast** uses booked balances and deterministic estimates. Sale
-  estimates use the expected rate in stochastic scenarios. It omits general escalators,
-  future implicit mortgage insurance, new credit draws, pension service accrual and
+  estimates protect against assuming future gains. A stochastic decline can still lower
+  the realized proceeds below the forecast. It omits general escalators, future implicit
+  mortgage insurance, unscheduled credit draws, pension service accrual and
   lump sums, bonuses, Social Security, investment returns, unscheduled asset sales,
-  registered withdrawals, dividends sized to taxable income, and future unassessed tax.
+  registered withdrawals, dividends sized to taxable income as cash receipts, and future
+  unassessed tax beyond estimates for included receipts.
   A positive current Ontario draft balance can anchor the forecast on its settlement date.
   Bank-specific funding and contribution-room restrictions apply when payments execute.
 - **Year-end sweep:** An optional taxable `year_end` target at priority 15 sizes its December

@@ -6,6 +6,7 @@
 from typing import ClassVar
 
 from ..base_classes import TaxAdvantagedAccount, TaxTreatment
+from ..cash_funding import FundingQuote
 from ..deprecated_names import deprecated_arguments
 from ..ledger import FlowKind
 from ..limits import required_rmd_for_year
@@ -156,6 +157,12 @@ class TraditionalIRA(TaxAdvantagedAccount):
         of all their traditional IRAs (Form 8606 lines 6-10, read at the distribution rather than at the
         year end, a simplification)."""
         return ira_basis_ratio(self.person)
+
+    def funding_quotes(self, when, rates):
+        fraction = 1 - ira_basis_ratio(self.owner)
+        penalty = self.owner.early_withdrawal_penalty(1.0) * fraction
+        cost = rates.deferred_cost(self.expected_growth_rate, taxable_fraction=fraction, penalty=penalty)
+        return (FundingQuote("pretax", self.balance, cost),)
 
     def distribute(self, amount: float, *, source: str = "ira", penalize: bool = True) -> float:
         """Withdraw up to ``amount`` as a distribution: the pro-rata basis share is tax-free (it reduces

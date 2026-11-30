@@ -6,6 +6,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from ..base_classes import FinancialAccount
+from ..cash_funding import CashFundingSource, FundingQuote
 from ..ledger import FlowKind
 from ..lifeevents import LifeEvent
 from ..model import Event, EventKind, LifeModelAgent, snap_money
@@ -47,7 +48,7 @@ class CorporateCashShortfall(ValueError):
         super().__init__(f"{corporation.name} needs CAD {amount:.2f} for {obligation} on {on.isoformat()}")
 
 
-class Corporation(LifeModelAgent):
+class Corporation(LifeModelAgent, CashFundingSource):
     def __init__(
         self,
         model,
@@ -389,6 +390,33 @@ class Corporation(LifeModelAgent):
         invested = self.investments.value if redeem_investments and self.investments is not None else Decimal(0)
         projected_tax = self._projected_income_tax(year)
         return max(Decimal(0), self.cash + invested - self.cash_obligations() - projected_tax)
+
+    @property
+    def funding_owner(self):
+        return self.shareholder
+
+    def funding_quotes(self, when, rates):
+        if not self.allows_shortfall_dividends(when):
+            return ()
+        capacity = float(self.dividend_capacity(when))
+        growth = 0.0
+        if self.investments is not None and self.investments.value:
+            # Passive tax that remains after the dividend refund reduces the deposit return.
+            tax = ontario_ccpc_interest_tax(Decimal(100), Decimal(0))
+            growth = float(self.investments.annual_yield_pct * (1 - (tax.total - tax.refundable) / 100))
+        personal_tax = rates.dividend
+        cost = growth + 100 * personal_tax / max(0.01, 1 - personal_tax)
+        return (FundingQuote("corporate_dividend", capacity, cost),)
+
+    def forecast_dividend_capacity(self, on, as_of, debits, *, redeem_investments=True):
+        """Deduct committed forecast debits and tax earned in fiscal years before the dividend."""
+        earlier_tax = sum(
+            self._projected_income_tax(year) for year in range(self.fiscal_year(as_of), self.fiscal_year(on))
+        )
+        return max(
+            Decimal(0),
+            self.dividend_capacity(on, redeem_investments=redeem_investments) - debits - earlier_tax,
+        )
 
     def pay_dividend(
         self,

@@ -303,7 +303,9 @@ class CashAllocationRunner(LifeModelAgent):
         if not fundable:
             return marginal
 
-        needs_marginal = ontario and policy.order == "after_tax_cost" and cache_year != when.year
+        needs_marginal = (
+            ontario and (policy.order == "after_tax_cost" or policy.liquidity is not None) and (cache_year != when.year)
+        )
         if draft is None and needs_marginal and policy.reserve_ontario_tax and tax.needs_allocation_draft():
             draft = tax.allocation_draft_return()
         if needs_marginal:
@@ -330,7 +332,7 @@ class CashAllocationRunner(LifeModelAgent):
         fundable = any(c.reason is None for c in candidates)
         reserved = base_reserved
         target_reserves = None
-        draft = due = None
+        draft = due = forecast = None
         if policy.liquidity is not None and fundable:
             _, housing, debts = self.monthly_bills.get(person, (0.0, 0.0, None))
             if self.forecast_cache_year != when.year:
@@ -442,13 +444,40 @@ class CashAllocationRunner(LifeModelAgent):
             if details["tax_holdback_phase"] == "year_end":
                 details.update(marginal_rate=marginal, cash_rate_pct=cash_rate)
 
+        bank_cutoff = cash_rate
+        if can_fund and forecast is not None and bank_cutoff is None:
+            bank_cutoff = _cash_rate(person, cash, marginal)
+        paid_before_phase = event.amount
+        phase_paid = 0.0
         for position, candidate in enumerate(candidates):
             target_id = candidate.target.id
             target_reserved = (
                 base_reserved + candidate.reserves if target_reserves is None else target_reserves[target_id]
             )
             available = _available_cash(candidate.balance(person), holdback, target_reserved, timing=timing)
-            amount, reason = _fund(person, candidate, when, available, scores.get(target_id), cash_rate)
+            score = scores.get(target_id)
+            replacing_cash = (
+                forecast is not None
+                and bank_cutoff is not None
+                and candidate.reason is None
+                and available >= threshold
+                and (score is None or score >= bank_cutoff)
+            )
+            if replacing_cash:
+                value = score if score is not None else _score(candidate.target, candidate.item, marginal)
+                economic = floor + forecast.reserve(
+                    earmarks + target_earmarks.get(target_id, []),
+                    draft_payable_on=due,
+                    target_rate=value if value > bank_cutoff else -float("inf"),
+                    marginal=marginal,
+                )
+                available = _available_cash(
+                    candidate.balance(person), holdback, max(target_reserved, economic), timing=timing
+                )
+            amount, reason = _fund(person, candidate, when, available, score, cash_rate)
+            if replacing_cash and reason == "no_surplus" and available < threshold:
+                reason = "replacement_cost"
+            phase_paid = snap_money(phase_paid + amount)
             event.details["targets"].append(
                 {
                     "id": target_id,
@@ -467,7 +496,17 @@ class CashAllocationRunner(LifeModelAgent):
                 and position + 1 < len(candidates)
             ):
                 forecast = make_forecast()
-                _, target_reserves = reserve_for_targets(due)
+                refreshed, target_reserves = reserve_for_targets(due)
+                liquidity_key = "liquidity_reserve" if timing == "month_end" else "year_end_liquidity_reserve"
+                surplus_key = "surplus" if timing == "month_end" else "year_end_surplus"
+                details[liquidity_key] = refreshed - base_reserved
+                details[surplus_key] = phase_paid + _available_cash(
+                    person.usable_bank_balance, holdback, refreshed, timing=timing
+                )
+                if timing == "month_end":
+                    details["reserved_cash"] = refreshed
+        if forecast is not None and timing == "year_end":
+            details["surplus"] = max(details["surplus"], paid_before_phase + details["year_end_surplus"])
 
     def on_year_end(self) -> None:
         for person, policy, when, event in self.pending:

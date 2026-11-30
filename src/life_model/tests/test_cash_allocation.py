@@ -872,6 +872,282 @@ class TestLiquidityReview(unittest.TestCase):
         self.assertEqual(built.items["new-home"].down_payment, 70000)
         assert_conservation(built.model, monthly=True)
 
+    def closing(self, month, down):
+        return {
+            "action": "buy_home",
+            "person": "alex",
+            "home": {"kind": "home", "id": "new-home", "purchase_price": 600000, "expenses": {}},
+            "cash_funding": {
+                "closing_costs": 0,
+                "cash_floor": 0,
+                "minimum_down_payment": down,
+                "mortgage_limit": 600000 - down,
+                "term_years": 20,
+                "rate_pct": 0,
+            },
+            "at": {"year": 2026, "month": month, "day": 1},
+        }
+
+    def sale(self, month):
+        return {
+            "action": "sell_home",
+            "home": "home",
+            "person": "alex",
+            "selling_cost_pct": 0,
+            "same_day_order": -1,
+            "canadian_principal_residence": True,
+            "at": {"year": 2026, "month": month, "day": 1},
+        }
+
+    def test_sale_and_later_same_day_rrsp_use_schedule_order(self):
+        raw = self.raw()
+        raw["events"] = [self.sale(2)]
+        self.rrsp(raw, month=2)
+        self.assertEqual(self.first(raw)["reserved_cash"], 0)
+
+    def test_same_day_currency_sale_after_closing_cannot_fund_it(self):
+        from .test_foreign_cash import foreign_account, fx_event
+
+        raw = self.raw()
+        raw["people"][0]["housing"] = []
+        account = foreign_account()
+        account.update(units=60000, cad_mark=60000)
+        raw["people"][0]["accounts"].append(account)
+        sale = fx_event(2026, 2, 1, "1", direction="sell_foreign", units=60000)
+        sale.update(person="alex", same_day_order=1)
+        raw["events"] = [dict(self.closing(2, 60000), same_day_order=-1), sale]
+        self.assertEqual(self.first(raw)["reserved_cash"], 60000)
+
+    def test_partial_closing_earmark_overlaps_required_cash(self):
+        raw = self.raw(cash_floor=10000, reserves=[{"until": "2026-02-28", "amount": 50000}])
+        home = raw["people"][0]["housing"][0]
+        home.update(purchase_price=100000)
+        home.pop("mortgage")
+        closing = self.closing(3, 150000)
+        closing["cash_funding"]["cash_floor"] = 10000
+        raw["events"] = [self.sale(3), closing]
+        self.assertEqual(self.first(raw)["reserved_cash"], 60000)
+
+    def test_projected_bridge_debt_reduces_the_secured_sale_proceeds(self):
+        raw = self.raw(cash_floor=10000)
+        home = raw["people"][0]["housing"][0]
+        home.update(purchase_price=500000, current_value=500000)
+        home["mortgage"].update(original_amount=200000, term_months=240)
+        self.add_monthly_bridge(raw, limit=250000, principal=0, rate=0)
+        raw["people"][0]["debts"][0]["home"] = "home"
+        closing = self.closing(4, 400000)
+        closing["cash_funding"]["cash_floor"] = 10000
+        raw["events"] = [
+            {
+                "action": "pay_mortgage_at_maturity",
+                "person": "alex",
+                "home": "home",
+                "bridge": "bridge",
+                "interest_due": 0,
+                "cash_floor": 10000,
+                "at": {"year": 2026, "month": 2, "day": 1},
+            },
+            self.sale(4),
+            closing,
+        ]
+        built = build(raw)
+        for _ in range(4):
+            built.model.step()
+        self.assertTrue(built.items["home"].sold)
+        self.assertGreaterEqual(built.items["new-home"].down_payment, 400000)
+        assert_conservation(built.model, monthly=True)
+
+    def corporate_dividend(self, *, start="2026-01", fiscal_end=12, corporate_cash=50000, amount=50000):
+        raw = self.raw()
+        raw["meta"]["start"] = start
+        raw["people"][0]["housing"] = []
+        raw["corporations"] = [
+            {
+                "id": "corp",
+                "name": "Example",
+                "shareholder": "alex",
+                "cash": corporate_cash,
+                "fiscal_year_end_month": fiscal_end,
+                "active_tax_rate_pct": 20,
+            }
+        ]
+        dividend = {
+            "action": "corporate_pay_dividend",
+            "id": "dividend",
+            "person": "alex",
+            "corporation": "corp",
+            "amount": amount,
+            "up_to_available": True,
+            "at": {"year": 2026, "month": 2, "day": 15},
+        }
+        raw["events"] = [dividend]
+        return raw, dividend
+
+    def test_scheduled_bridge_draw_and_partial_repayment_are_in_the_sale_quote(self):
+        raw = self.raw()
+        home = raw["people"][0]["housing"][0]
+        home.update(purchase_price=100000)
+        home.pop("mortgage")
+        self.add_monthly_bridge(raw, limit=40000, principal=0, rate=0)
+        raw["people"][0]["debts"][0]["home"] = "home"
+        raw["events"] = [
+            {
+                "action": "draw_bridge",
+                "person": "alex",
+                "bridge": "bridge",
+                "amount": 40000,
+                "at": {"year": 2026, "month": 2, "day": 1},
+            },
+            {
+                "action": "repay_bridge",
+                "person": "alex",
+                "bridge": "bridge",
+                "amount": 20000,
+                "at": {"year": 2026, "month": 3, "day": 1},
+            },
+            self.sale(4),
+            self.closing(4, 150000),
+        ]
+        built = build(raw)
+        for _ in range(4):
+            built.model.step()
+        self.assertEqual(allocations(built)[0].details["reserved_cash"], 50000)
+        self.assertEqual(built.items["bridge"].balance, 0)
+        assert_conservation(built.model, monthly=True)
+
+    def test_deferred_funding_quote_prices_the_tax_difference_from_the_plan(self):
+        from ..cash_funding import FundingRates
+
+        raw = self.raw()
+        self.rrsp(raw)
+        raw["people"][0]["accounts"][-1].update(balance=50000, growth_pct=5)
+        built = build(raw)
+        rrsp = built.items["rrsp"]
+        rates = built.model.income_tax_policy.forecast_funding_rates(2026, Decimal(30000), Decimal(130000), 0)
+        self.assertGreater(rates.ordinary, rates.planned_ordinary)
+        (quote,) = rrsp.funding_quotes(date(2026, 1, 31), rates)
+        (same_bracket,) = rrsp.funding_quotes(date(2026, 1, 31), FundingRates(0.3, 0.3))
+        self.assertGreater(quote.cost_pct, same_bracket.cost_pct)
+        self.assertEqual(same_bracket.cost_pct, 5)
+
+    def test_capped_dividend_respects_the_corporate_withdrawal_floor(self):
+        raw, _ = self.corporate_dividend(corporate_cash=100000)
+        raw["withdrawal_order"] = ["bank", "brokerage", "corporate_dividend", "tax_free", "pretax"]
+        raw["corporations"][0]["shortfall_dividends_from"] = "2026-01-01"
+        self.rrsp(raw, amount=50000, month=3)
+        raw["people"][0]["rrsp_room"] = {"available": 50000, "deduction_limits": {2026: 50000}}
+        built = build(raw)
+        built.people["alex"].withdrawal_floors["corporate_dividend"] = 80000
+        for _ in range(3):
+            built.model.step()
+        self.assertEqual(allocations(built)[0].details["reserved_cash"], 30000)
+        self.assertEqual(built.items["rrsp"].balance, 50000)
+        assert_conservation(built.model, monthly=True)
+
+    def test_capped_dividend_reserves_tax_across_the_corporate_year_end(self):
+        raw, dividend = self.corporate_dividend(start="2026-08", fiscal_end=9, amount=80000)
+        dividend["at"]["month"] = 10
+        raw["events"] += [
+            {
+                "action": "corporate_operating_cash",
+                "id": "sale",
+                "person": "alex",
+                "corporation": "corp",
+                "amount": 30000,
+                "at": {"year": 2026, "month": 8, "day": 15},
+            },
+            {
+                "action": "corporate_income_tax",
+                "id": "tax",
+                "person": "alex",
+                "corporation": "corp",
+                "rate_pct": 20,
+                "settles_on": "2026-11-30",
+                "at": {"year": 2026, "month": 9, "day": 30},
+            },
+        ]
+        self.rrsp(raw, amount=80000, month=11)
+        raw["people"][0]["rrsp_room"] = {"available": 80000, "deduction_limits": {2026: 80000}}
+        self.assertEqual(self.first(raw)["reserved_cash"], 6000)
+
+    def test_capped_dividend_deducts_scheduled_corporate_cash_outflows(self):
+        raw, _ = self.corporate_dividend()
+        raw["events"] += [
+            {
+                "action": "corporate_payroll",
+                "id": "pay",
+                "person": "alex",
+                "corporation": "corp",
+                "gross": 20000,
+                "withholding": 5000,
+                "ei_insurable": False,
+                "remits_on": "2026-03-15",
+                "at": {"year": 2026, "month": 2, "day": 1},
+            },
+            {
+                "action": "corporate_charitable_gift",
+                "id": "gift",
+                "person": "alex",
+                "corporation": "corp",
+                "charity": "Example",
+                "amount": 3000,
+                "at": {"year": 2026, "month": 2, "day": 2},
+            },
+            {
+                "action": "corporate_operating_cash",
+                "id": "expense",
+                "person": "alex",
+                "corporation": "corp",
+                "amount": -2000,
+                "at": {"year": 2026, "month": 2, "day": 3},
+            },
+        ]
+        self.rrsp(raw, amount=60000, month=3)
+        raw["people"][0]["rrsp_room"] = {"available": 60000, "deduction_limits": {2026: 60000}}
+        details = self.first(raw)
+        self.assertGreater(details["reserved_cash"], 20000)
+
+    def test_scheduled_dividend_is_netted_for_personal_tax(self):
+        raw, _ = self.corporate_dividend(corporate_cash=100000, amount=100000)
+        raw["events"].append(self.closing(3, 100000))
+        self.assertGreater(self.first(raw)["reserved_cash"], 10000)
+
+    def test_projected_sale_caps_appreciation_at_the_booked_value(self):
+        raw = self.raw()
+        raw["meta"].update(start="2026-12", end_year=2027, scenario="stochastic")
+        raw["meta"]["ontario_retirement_tax"]["settlement_dates"][2027] = "2028-04-30"
+        home = raw["people"][0]["housing"][0]
+        home.update(purchase_price=500000, current_value=500000, value_growth_pct="economy")
+        home.pop("mortgage")
+        raw["events"] = [self.sale(2), self.closing(2, 550000)]
+        for event in raw["events"]:
+            event["at"]["year"] = 2027
+        self.assertEqual(self.first(raw)["reserved_cash"], 50000)
+
+    def test_extra_down_payment_does_not_spend_unavailable_sale_cash(self):
+        raw = self.raw()
+        raw["people"][0]["housing"] = []
+        closing = self.closing(2, 60000)
+        closing["cash_funding"]["extra_down_payment"] = 100000
+        raw["events"] = [closing]
+        self.assertEqual(self.first(raw)["reserved_cash"], 60000)
+
+    def test_replacement_cost_protects_cash_needed_for_ordinary_bills(self):
+        raw = self.raw()
+        person = raw["people"][0]
+        person["housing"] = []
+        person["spending"]["amount_annual"] = 12000
+        person["accounts"][0]["balance"] = 14000
+        next(a for a in person["accounts"] if a["id"] == "tfsa").update(balance=20000, growth_pct=8)
+        self.add_monthly_bridge(raw, principal=10000, rate=5)
+        for order in ("after_tax_cost", ["bridge"]):
+            with self.subTest(order=order):
+                person["cash_allocation"].update(order=order, targets=[{"id": "bridge"}])
+                built = build(raw)
+                built.model.step()
+                self.assertGreater(built.items["bank"].balance, 11000)
+                self.assertLess(built.items["bank"].balance, 13000)
+
     def test_forecasts_first_pension_payment_at_the_commencement_age(self):
         from ..account.pension import Pension
 
@@ -917,6 +1193,8 @@ class TestLiquidityReview(unittest.TestCase):
         built.model.step()
         self.assertEqual(built.items["home"].mortgage.principal, 0)
         self.assertEqual(built.items["bank"].balance, 30000)
+        event = allocations(built)[0]
+        self.assertLessEqual(event.amount, event.details["surplus"])
         assert_conservation(built.model, monthly=True)
 
     def test_bridge_payment_in_buffer_and_forecast(self):

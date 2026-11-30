@@ -36,6 +36,7 @@ the bank.
 from typing import TYPE_CHECKING, ClassVar
 
 from ..base_classes import FinancialAccount
+from ..cash_funding import FundingQuote
 from ..economy import annual_to_monthly
 from ..ledger import FlowKind
 from ..model import Event, month_index, parse_year_month
@@ -280,6 +281,23 @@ class FixedIncomeHolding(FinancialAccount):
         if self.kind == "i_bond" and self.months_held < I_BOND_LOCK_MONTHS:
             return 0.0
         return self.balance
+
+    def funding_quotes(self, when, rates):
+        if self.balance <= 0 or self.redeemable <= 0:
+            return ()
+        source = "reserve" if self.reserve else "fixed_income"
+        if self.kind == "bond_fund":
+            growth = self._growth_override
+            if growth is None:
+                growth = self.model.economy.expected_rate("bond_return", when.year)
+            embedded = max(0.0, 1 - self.cost_basis / self.balance) * rates.capital_gain
+        else:
+            growth = self.i_bond_composite_rate() if self.kind == "i_bond" else self.rate_pct
+            embedded = self.accrued_interest / self.balance * rates.ordinary
+        tax = 0.0 if self.tax_exempt else rates.ordinary
+        fraction = self.redeemable / self.balance
+        cost = growth * (1 - tax) + 100 * (embedded + max(0.0, 1 - fraction))
+        return (FundingQuote(source, self.balance, cost, fraction),)
 
     def redeem(self, amount: float) -> float:
         """Cash up to ``amount`` of the holding's value early: posts the CD penalty (and its deduction),

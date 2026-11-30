@@ -118,7 +118,8 @@ fixtures use only synthetic names (a test enforces an allowlist).
   bills at the priority-10 life-event slot. It holds reserves, then funds debt, TFSA or brokerage
   targets by explicit order or after-tax rate. The policy is mutually exclusive with `SavingsPolicy`.
   An opt-in liquidity forecast nets scheduled inflows against bank-only obligations and uses available
-  waterfall sources for later regular bills. The forecast refreshes after a liability payoff. The optional taxable year-end
+  waterfall sources for later regular bills. Targets also compare against those sources'
+  after-tax replacement costs. The forecast refreshes after a liability payoff. The optional taxable year-end
   target runs at priority 15 with a fresh tax holdback. See [the design notes](docs/design.md#cash-flow).
 - **Ontario path.** `OntarioRetirementPolicy` plugs into the same taxpayer and
   ledger. Canadian working income, accounts, FX pooling, housing conversions

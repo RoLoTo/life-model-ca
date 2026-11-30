@@ -11,6 +11,7 @@ from typing import ClassVar
 
 from ..base_classes import FinancialAccount, TaxAdvantagedAccount, TaxTreatment
 from ..canada.payroll import cents
+from ..cash_funding import FundingQuote
 from ..ledger import FlowKind
 from ..model import Event, EventKind, LifeModelAgent, snap_money
 from ..tax.income import IncomeType
@@ -495,6 +496,14 @@ class CanadianRetirementAccount(TaxAdvantagedAccount):
     def remaining_minimum(self, year: int) -> Decimal:
         return max(D(0), self.minimum_by_year.get(year, D(0)) - cents(self.withdrawals_this_year))
 
+    def funding_quotes(self, when, rates):
+        gross = Decimal(str(self.balance))
+        fraction = 1.0
+        if gross > 0 and rates.registered_withholding:
+            fraction -= float(lump_sum_withholding(gross, self.remaining_minimum(when.year)) / gross)
+        cost = rates.deferred_cost(self.expected_growth_rate)
+        return (FundingQuote("pretax", self.balance, cost, fraction),)
+
     def distribute(self, amount: float, *, source: str = "registered withdrawal", penalize: bool = False) -> float:
         actual = FinancialAccount.withdraw(self, amount)
         if actual > 0:
@@ -577,6 +586,9 @@ class CanadianTFSA(TaxAdvantagedAccount):
         bank.withdraw(float(amount))
         self.contribute(float(amount), from_account=bank)
         return True
+
+    def funding_quotes(self, when, rates):
+        return (FundingQuote("tax_free", self.balance, self.expected_growth_rate),)
 
     def withdraw(self, amount: float) -> float:
         actual = TaxAdvantagedAccount.withdraw(self, amount)

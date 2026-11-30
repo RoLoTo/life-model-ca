@@ -5,6 +5,7 @@
 from enum import Enum
 
 from ..base_classes import TaxAdvantagedAccount, TaxTreatment
+from ..cash_funding import FundingQuote
 from ..deprecated_names import deprecated_arguments
 from ..ledger import FlowKind
 from ..people.person import Person
@@ -114,6 +115,15 @@ class HealthSavingsAccount(TaxAdvantagedAccount):
         actual = super().contribute(amount, **kwargs)
         self.person.income.add_deduction(actual, source="hsa_deduction")
         return actual
+
+    def funding_quotes(self, when, rates):
+        config = self.model.config.accounts.hsa
+        penalty = (
+            config.non_medical_penalty_rate / 100
+            if self.owner.age_years_fractional < config.non_medical_penalty_age
+            else 0
+        )
+        return (FundingQuote("pretax", self.balance, rates.deferred_cost(self.expected_growth_rate, penalty=penalty)),)
 
     def withdraw_medical(self, amount: float) -> float:
         """Withdraw for qualified medical expenses (always tax-free)."""

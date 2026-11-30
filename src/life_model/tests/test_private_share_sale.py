@@ -119,7 +119,9 @@ class PrivateShareSaleTests(unittest.TestCase):
         for _ in range(3):
             model.step()
         november, december, _ = model.event_log.of_kind(EventKind.CASH_ALLOCATION)
-        self.assertEqual(november.details["liquidity_reserve"], 31180)
+        # Before disposition, the forecast also earmarks the unbooked tax on the gain.
+        tax = float(model.income_tax_policy.returns[2026].tax.total)
+        self.assertAlmostEqual(november.details["liquidity_reserve"], 31180 + tax, places=2)
         self.assertEqual(december.details["liquidity_reserve"], 31180)
         self.assertEqual(model.household.items["home"].down_payment, 70000)
         assert_conservation(model, monthly=True)

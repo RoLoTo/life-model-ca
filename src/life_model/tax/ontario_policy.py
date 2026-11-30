@@ -800,6 +800,41 @@ class OntarioRetirementPolicy:
         )
         return self._incremental_rate(inputs, deduction, inputs.calculate(deduction))
 
+    def forecast_funding_rates(self, year, ordinary_target, total_target, fallback):
+        """Approximate draw taxes at the plan's registered-income and full-income thresholds."""
+        from ..cash_funding import FundingRates
+
+        rate_year = self.rate_year(year)
+        age = self.owner.age_in(year)
+        rates = self.income_tax_rates(year)
+        multiple = self.taxable_dividend_multiple(year)
+        increment = D(100)
+        if total_target or ordinary_target:
+            ordinary = max(_ZERO, ordinary_target)
+            dividends = max(_ZERO, total_target - ordinary) / multiple
+
+            def total(income, dividend, gain=_ZERO):
+                return income_tax(
+                    income + gain / 2,
+                    age,
+                    year=rate_year,
+                    projected_rates=rates,
+                    noneligible_dividends=dividend,
+                    net_capital_gain=gain,
+                ).total
+
+            planned = float((total(ordinary + increment, _ZERO) - total(ordinary, _ZERO)) / increment)
+            base = total(ordinary, dividends)
+            now = float((total(ordinary + increment, dividends) - base) / increment)
+            dividend = float((total(ordinary, dividends + increment) - base) / increment)
+            gains = float((total(ordinary, dividends, increment) - base) / increment)
+        else:
+            now = planned = fallback
+            # Subtract the noneligible credit from the ordinary marginal charge on grossed-up dividends.
+            dividend = max(0.0, fallback * float(multiple) - 0.12)
+            gains = now * 0.5
+        return FundingRates(now, planned, gains, dividend, self.estimate_registered_withholding)
+
     def cash_reserve_for_tax(self, *, draft: OntarioReturn | None = None) -> Decimal:
         """Payables to retain before making an optional principal payment from settled cash."""
         year = self.owner.model.year

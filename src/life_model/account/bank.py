@@ -9,6 +9,7 @@ from decimal import ROUND_DOWN, Decimal
 from typing import ClassVar
 
 from ..base_classes import FinancialAccount
+from ..cash_funding import FundingQuote
 from ..deprecated_names import deprecated_arguments
 from ..economy import annual_to_monthly
 from ..ledger import FlowKind
@@ -167,6 +168,10 @@ class BankAccount(FinancialAccount):
     @interest_rate.setter
     def interest_rate(self, value: float | None) -> None:
         self._interest_rate_override = value
+
+    def funding_quotes(self, when, rates):
+        source = "reserve" if self.reserve else "bank"
+        return (FundingQuote(source, self.balance, self.expected_annual_yield_pct * (1 - rates.ordinary)),)
 
     def _repr_html_(self):
         return f"{self.type} account at {html.escape(self.company)} balance: ${self.balance:,}"
