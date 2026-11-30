@@ -188,6 +188,7 @@ class OntarioRetirementTax(SpecModel):
     )
     opening_allocation_marginal_rate: float | None = spec_field(
         None,
+        ge=0,
         allow_inf_nan=False,
         description="Opening year's cash allocation rate carried from a simulation snapshot.",
         unit="fraction",

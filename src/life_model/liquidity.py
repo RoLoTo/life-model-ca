@@ -3,11 +3,19 @@
 from calendar import monthrange
 from collections import defaultdict
 from dataclasses import dataclass
+from datetime import date
+from heapq import merge
+from typing import NamedTuple
 
+from .account.bank import BankAccount
+from .account.cash_reserve import CashReserve
 from .canada.payroll import YearToDate, monthly_pay
 from .canada.pensions import CanadianPension
+from .debt.terms import amortizing_payment, mortgage_rate_on_monthly_basis
 from .model import month_index
+from .tax.ontario import money
 from .tax.payments import SETTLEMENT_MONTH
+from .work.job import _month
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -21,36 +29,78 @@ class CashAllocationLiquidity:
             raise ValueError("Liquidity lookahead_months must be a positive integer")
 
 
+class Earmark(NamedTuple):
+    until: date
+    amount: float
+    deduction_year: int | None = None
+
+
 def _period(index: int) -> tuple[int, int]:
     year, month = divmod(index, 12)
     return year, month + 1
 
 
-def _wages(jobs, retires, year, month):
-    """Current regular take-home ratio applied to the base pay of jobs scheduled for this month."""
-    gross = net = 0.0
-    period = (year, month)
-    for job in jobs:
-        if job.retired or period >= retires or (job.start and period < job.start) or (job.end and period > job.end):
-            continue
-        if job.kind == "self_employed":
-            net += (job.salary.base - job._expenses_now()) / 12
-            continue
-        base = job.salary.base / 12
+class _JobPay(NamedTuple):
+    start: tuple[int, int] | None
+    end: tuple[int, int] | None
+    salary: float
+    take_home: float
+    expense_fraction: float | None
+
+    @classmethod
+    def current(cls, job):
         pay = job._booked_this_month()
-        gross += base
         ratio = (
             max(0.0, 1 - (pay.elective + pay.after_tax + pay.wage_exclusions + pay.withheld) / pay.gross)
             if pay is not None and pay.gross
             else 1.0
         )
-        net += base * ratio
+        expense_fraction = None
+        if job.kind == "self_employed":
+            expense_fraction = job._expenses_now() / job.salary.base if job.salary.base else 0.0
+        return cls(job.start, job.end, job.salary.base, ratio, expense_fraction)
+
+
+def _wages(jobs, retires, period):
+    gross = net = 0.0
+    if period >= retires:
+        return gross, net
+    for job in jobs.values():
+        if (job.start and period < job.start) or (job.end and period > job.end):
+            continue
+        base = job.salary / 12
+        if job.expense_fraction is None:
+            gross += base
+            net += base * job.take_home
+        else:
+            net += base * (1 - job.expense_fraction)
     return gross, net
 
 
-def _plan_amounts(person, year, month, gross, contributed):
-    for plan in person.contribution_plans:
-        if plan.source != "bank" or month not in plan.months or not plan.active(year, month):
+def _change_jobs(jobs, event, period):
+    if event.action == "retire":
+        jobs.clear()
+        return 0.0
+    severance = 0.0
+    if event.stop and jobs.pop(event.job, None) is not None:
+        severance = event.severance
+    if event.job in jobs and event.salary_annual is not None:
+        jobs[event.job] = jobs[event.job]._replace(salary=event.salary_annual)
+    if event.new_job is not None:
+        job = event.new_job
+        jobs[job.id or id(event)] = _JobPay(
+            _month(job.start_year, first=True) or period,
+            _month(job.end_year, first=False),
+            job.salary_annual,
+            1.0,
+            None,
+        )
+    return severance
+
+
+def _plan_amounts(plans, year, month, gross, contributed):
+    for plan in plans:
+        if month not in plan.months or not plan.active(year, month):
             continue
         if plan.pct_of_pay is not None:
             yield gross * plan.pct_of_pay / 100
@@ -62,154 +112,377 @@ def _plan_amounts(person, year, month, gross, contributed):
         yield amount
 
 
-class LiquidityForecast:
-    """Prefix cash requirements and the regular-flow balance at earmark checkpoints."""
+@dataclass
+class _Mortgage:
+    balance: float
+    rate: float
+    months: int
+    payment: float
 
-    def __init__(self, person, schedule, when, lookahead, housing_and_debt, *, holds_ontario_tax):
+    def service(self):
+        due = self.balance * (1 + self.rate / 1200)
+        paid = min(due, self.payment)
+        self.balance = max(0.0, due - paid)
+        self.months = max(0, self.months - 1)
+        return paid
+
+
+def _bought_home(event):
+    home = event.home
+    price = home.purchase_price
+    value = home.current_value if home.current_value is not None else price
+    costs = home.expenses
+    tax = costs.property_tax_annual
+    if tax is None:
+        tax = (costs.assessed_value if costs.assessed_value is not None else value) * costs.property_tax_pct / 100
+    insurance = costs.insurance_annual if costs.insurance_annual is not None else value * costs.insurance_pct / 100
+    operating = (tax + insurance + costs.maintenance_annual + costs.improvement_annual) / 12 + costs.hoa_monthly
+    operating += home.pmi_monthly or 0
+    terms = home.mortgage
+    funding = event.cash_funding
+    mortgage = None
+    if funding is not None:
+        balance = min(float(funding.mortgage_limit), price - float(funding.minimum_down_payment))
+        months, quoted, basis = funding.term_years * 12, funding.rate_pct, funding.rate_compounding
+        payment, extra = None, 0.0
+    elif terms is not None:
+        balance = terms.balance
+        if balance is None:
+            balance = terms.original_amount if terms.original_amount is not None else price - home.down_payment
+        months = terms.remaining_months or terms.term_months or (terms.term_years or 0) * 12
+        quoted, basis = terms.rate_pct, terms.rate_compounding
+        payment = None if terms.payment_monthly is None else terms.payment_monthly - (terms.escrow_monthly or 0)
+        extra = terms.extra_principal_monthly
+    if (funding is not None or terms is not None) and balance > 0:
+        rate = mortgage_rate_on_monthly_basis(quoted, basis)
+        if payment is None and months:
+            payment = amortizing_payment(balance, rate, months)
+        if payment is not None:
+            mortgage = _Mortgage(balance, rate, months, payment + extra)
+    return operating, mortgage
+
+
+class _Housing:
+    def __init__(self, person, housing, debts):
+        self.housing = housing
+        self.debts = {debt.allocation_id or id(debt): payment for debt, payment in debts.items()}
+        self.bridge_payments = defaultdict(float)
+        self.rentals = []
+        self.rental_costs = {}
+        self.mortgages = {}
+        self.new_costs = {}
+        for home in person.homes:
+            if home.sold:
+                continue
+            key = home.spec_id if getattr(home, "spec_id", None) is not None else id(home)
+            if home.ontario_rental is not None:
+                self.housing -= home.year_payment.get("rental_operating_cost", 0.0)
+                self.rentals.append(home.ontario_rental)
+            mortgage = home.mortgage
+            if mortgage is not None:
+                self.housing -= home.year_payment.get("mortgage", 0.0)
+                self.mortgages[key] = _Mortgage(
+                    mortgage.principal,
+                    mortgage.rate_pct,
+                    mortgage.remaining_months,
+                    mortgage.monthly_payment + mortgage.extra_principal_monthly,
+                )
+
+    def monthly_cost(self, year):
+        if year not in self.rental_costs:
+            self.rental_costs[year] = sum(
+                float(cost - rent) for rent, cost in (r.month_amounts(year) for r in self.rentals)
+            )
+        return (
+            self.housing
+            + sum(self.new_costs.values())
+            + sum(self.debts.values())
+            + sum(mortgage.service() for mortgage in self.mortgages.values())
+            + self.rental_costs[year]
+        )
+
+    def apply(self, source, items, on):
+        action = source.action
+        if action == "buy_home":
+            key = source.home.id or id(source)
+            operating, mortgage = _bought_home(source)
+            self.new_costs[key] = operating
+            if mortgage is not None:
+                self.mortgages[key] = mortgage
+        elif action == "renew_mortgage":
+            mortgage = self.mortgages.get(source.home)
+            if mortgage is not None:
+                paydown = source.principal_paydown
+                if source.target_principal is not None:
+                    paydown = max(0.0, mortgage.balance - source.target_principal)
+                paydown = min(paydown, mortgage.balance)
+                mortgage.balance -= paydown
+                mortgage.months = source.amortization_months or mortgage.months
+                mortgage.rate = mortgage_rate_on_monthly_basis(source.rate_pct, source.rate_compounding)
+                mortgage.payment = (
+                    amortizing_payment(mortgage.balance, mortgage.rate, mortgage.months) if mortgage.months else 0
+                )
+                return paydown
+        elif action == "pay_mortgage_at_maturity":
+            mortgage = self.mortgages.pop(source.home, None)
+            principal = mortgage.balance if mortgage is not None else 0.0
+            replacement = items.get(source.replace_with)
+            if replacement is not None:
+                limit = principal if source.replace_principal is None else source.replace_principal
+                principal -= min(principal, limit, replacement.get_available_credit())
+            bridge = items.get(source.bridge)
+            payoff = principal + source.interest_due
+            return max(0.0, payoff - (bridge.get_available_credit() if bridge is not None else 0.0))
+        elif action == "repay_bridge":
+            line = items.get(source.bridge)
+            if line is not None:
+                payoff = max(0.0, line.payoff_amount(on) - self.bridge_payments[line])
+                payment = payoff if source.amount is None else min(payoff, source.amount)
+                self.bridge_payments[line] += payment
+                if payment == payoff:
+                    self.debts.pop(line.allocation_id or id(line), None)
+                return payment
+        return 0.0
+
+
+class LiquidityForecast:
+    """Prefix cash requirements through scheduled bills and independent earmarks."""
+
+    def __init__(self, person, schedule, when, lookahead, housing, debts, *, holds_ontario_tax, cache):
         self.start = month_index(when.year, when.month)
         self.end = min(self.start + lookahead, month_index(person.model.end_year, 12))
-        model = person.model
-        tax = getattr(model, "income_tax_policy", None)
+        self.person = person
+        self.when = when
+        self.housing = housing, debts
+        self.flows = defaultdict(list)
+        self.anchors = []
+        self.dynamic_deadlines = []
+        self.changes = defaultdict(list)
+        self.rrsp = defaultdict(float)
+        self.plans = [p for p in person.contribution_plans if p.source == "bank"]
+        self.period_flows = []
+        self.projected_through = self.start
+        self.projection = None
+        self.items = getattr(getattr(person.model, "household", None), "items", {})
+        tax = getattr(person.model, "income_tax_policy", None)
         tax = tax if getattr(tax, "owner", None) is person else None
-        flows = defaultdict(list)
-        anchors = []
-        cash_items = getattr(getattr(model, "household", None), "items", {})
-        changes = defaultdict(list)
-        _schedule_flows(person, schedule, self.start, self.end, flows, anchors, changes, cash_items, tax)
+        self._schedule_flows(schedule, tax, cache)
         if tax is not None:
             for entry in tax.tax_settlements():
-                due = entry.settlement
-                index = month_index(due.year, due.month)
                 balance = float(entry.balance - entry.amount_settled)
-                if balance and self.start < index <= self.end:
-                    anchors.append((index, due.day))
-                    flows[index].append((due.day, 0.0 if holds_ontario_tax and balance > 0 else balance, True))
+                self._tax_flow(entry.settlement, balance, holds_ontario_tax)
         elif person.taxes_owed or person.tax_refund_due:
             year = when.year + (when.month >= SETTLEMENT_MONTH)
-            index = month_index(year, SETTLEMENT_MONTH)
-            if self.start < index <= self.end:
-                # Any payable is already in available_cash_after_tax's holdback.
-                anchors.append((index, 31))
-                flows[index].append((31, -person.tax_refund_due, True))
+            self._tax_flow(date(year, SETTLEMENT_MONTH, monthrange(year, SETTLEMENT_MONTH)[1]), person.taxes_owed, True)
+            self._tax_flow(
+                date(year, SETTLEMENT_MONTH, monthrange(year, SETTLEMENT_MONTH)[1]), -person.tax_refund_due, True
+            )
 
-        net = regular = 0.0
-        last_bill = max(anchors, default=(self.start, 0))
+    def in_window(self, on):
+        return self.start < month_index(on.year, on.month) <= self.end
+
+    def _tax_flow(self, due, balance, held):
+        if balance and self.in_window(due):
+            index = month_index(due.year, due.month)
+            self.flows[index].append((due.day, 0.0 if held and balance > 0 else balance))
+            if balance > 0:
+                self.anchors.append((index, due.day))
+
+    def _project(self):
+        person = self.person
         spending = person.spending
-        homes = [home for home in person.homes if not home.sold and home.ontario_rental is not None]
-        jobs = person.jobs
-        retires = person.get_period_at_age(person.retirement_age) if jobs else None
+        housing = _Housing(person, *self.housing)
+        jobs = {
+            getattr(job, "spec_id", None) or id(job): _JobPay.current(job) for job in person.jobs if not job.retired
+        }
+        retires = person.get_period_at_age(person.retirement_age)
         pension_cash = sum(
             pension.get_annual_benefit() / 12 for pension in person.pensions if pension.commencement_factor is not None
         )
-        costs_by_year = {
-            year: sum(line.annual_amount / 12 for line in spending.categories.values() if line.active(year))
-            + housing_and_debt
-            - sum(float(home.ontario_rental.month_amounts(year)[0]) for home in homes)
-            for year in range(when.year, _period(self.end)[0] + 1)
-        }
         contributed = {}
         base_spending = spending.month_base()
-        self.peaks = {}
-        running_peak = 0.0
+        category_costs = {
+            year: sum(line.annual_amount / 12 for line in spending.categories.values() if line.active(year))
+            for year in range(self.when.year, _period(self.end)[0] + 1)
+        }
+        for index in range(self.start + 1, self.end + 1):
+            period = _period(index)
+            year, month = period
+            gross, net = _wages(jobs, retires, period) if jobs else (0.0, 0.0)
+            flows = list(self.flows.get(index, ()))
+            if net or pension_cash:
+                flows.append((0, -net - pension_cash))
+            stopped = {}
+            jobs_changed = False
+            for day, source in self.changes.get(index, ()):
+                action = source.action
+                if action == "change_spending":
+                    if source.amount_annual is not None:
+                        base_spending = source.amount_annual / 12
+                    else:
+                        base_spending *= 1 + source.change_pct / 100
+                elif action in ("retire", "change_job"):
+                    jobs_changed = True
+                    if action == "retire":
+                        stopped.update(jobs)
+                    elif source.stop and source.job in jobs:
+                        stopped[source.job] = jobs[source.job]
+                    severance = _change_jobs(jobs, source, period)
+                    if severance:
+                        flows.append((day, -severance))
+                else:
+                    amount = housing.apply(source, self.items, date(year, month, day))
+                    if amount:
+                        flows.append((day, amount))
+                        self.anchors.append((index, day))
+            if jobs_changed:
+                gross_end, net_end = _wages(stopped | jobs, retires, period)
+                flows.append((31.5, net - net_end))
+                gross = gross_end
+            contributions = sum(_plan_amounts(self.plans, year, month, gross, contributed)) if self.plans else 0.0
+            if contributions > 0:
+                self.anchors.append((index, 32))
+            flows.append((32, base_spending + category_costs[year] + housing.monthly_cost(year) + contributions))
+            flows.sort(key=lambda flow: flow[0])
+            yield [((index, day), amount) for day, amount in flows]
+
+    def reserve(self, earmarks, *, draft_payable_on=None):
+        """Peak net outflow through the last bill, including cash used at each earmark deadline."""
+        overlays = []
+        beyond_window = 0.0
+        covered = self.rrsp.copy()
+        for until, amount, deduction_year in sorted(earmarks, key=lambda earmark: earmark.until):
+            if deduction_year is not None:
+                overlap = min(amount, covered[deduction_year])
+                amount -= overlap
+                covered[deduction_year] -= overlap
+            if amount <= 0:
+                continue
+            index = month_index(until.year, until.month)
+            if index > self.end:
+                beyond_window += amount
+            else:
+                day = 32 if until.day == monthrange(until.year, until.month)[1] else until.day
+                overlays.append(((index, day), amount))
+        provisional = []
+        if overlays:
+            provisional.append(overlays[-1][0])
+        if draft_payable_on is not None:
+            due = draft_payable_on
+            provisional.append((month_index(due.year, due.month), due.day))
+        last = max((*self.anchors, *provisional), default=(self.start, 0))
+        through = self.end if self.plans else max(last[0], *self.dynamic_deadlines, self.start)
+        if self.projected_through < through:
+            if self.projection is None:
+                self.projection = self._project()
+            for _ in range(self.projected_through, through):
+                self.period_flows.extend(next(self.projection))
+            self.projected_through = through
+            last = max(last, max(self.anchors, default=(self.start, 0)))
+        net = peak = 0.0
+        flows = merge(self.period_flows, overlays, key=lambda flow: flow[0]) if overlays else self.period_flows
+        for key, amount in flows:
+            if key > last:
+                break
+            net += amount
+            peak = max(peak, net)
+        return beyond_window + peak
+
+    def _schedule_flows(self, schedule, tax, cache):
+        payrolls = {}
+        person = self.person
+        change_actions = {
+            "change_spending",
+            "retire",
+            "change_job",
+            "buy_home",
+            "renew_mortgage",
+            "pay_mortgage_at_maturity",
+            "repay_bridge",
+        }
         for index in range(self.start + 1, self.end + 1):
             year, month = _period(index)
-            gross, net_pay = _wages(jobs, retires, year, month) if jobs else (0.0, 0.0)
-            for source in changes[index]:
-                if source.amount_annual is not None:
-                    base_spending = source.amount_annual / 12
+            queued = schedule.events_in_month(year, month)
+            for occurrence in sorted(queued, key=lambda e: (e.stage != "pre_step", e.stage == "post_step", e.day or 1)):
+                source = getattr(occurrence, "spec_source", None)
+                pension = getattr(occurrence.event, "__self__", None)
+                if isinstance(pension, CanadianPension) and pension.owner is person and tax is not None:
+                    on = occurrence.event_args[0]
+                    # Increases at age 75 can start partway through the calendar year.
+                    after_75 = (year, month) > (person.birth_year + 75, person.birth_month)
+                    key = (pension, year, after_75)
+                    if key not in cache:
+                        cache[key] = float(
+                            pension.monthly_payment(on, rate_year=tax.rate_year(year)) - pension.monthly_withholding
+                        )
+                    self.flows[index].append((on.day, -cache[key]))
+                if source is None:
+                    if isinstance(pension, CashReserve) and pension.owner is person:
+                        self.flows[index].append(((occurrence.day or 1) - 0.5, -pension.balance))
+                    if occurrence.event == person.spending.add_expense and occurrence.event_args:
+                        bill_index = index + (occurrence.stage == "post_step")
+                        if bill_index <= self.end:
+                            self._outflow(bill_index, 32, occurrence.event_args[0])
+                    continue
+                if getattr(source, "person", None) != getattr(person, "spec_id", None):
+                    continue
+                day = occurrence.day or 1
+                action = getattr(source, "action", None)
+                if action in ("one_time_expense", "recurring_expense"):
+                    self._outflow(index, 32, source.amount if action == "one_time_expense" else source.amount_annual)
+                elif action in change_actions:
+                    self.changes[index].append((day, source))
+                    if (
+                        action in ("repay_bridge", "pay_mortgage_at_maturity")
+                        or action == "renew_mortgage"
+                        and (source.principal_paydown or source.target_principal is not None)
+                    ):
+                        self.dynamic_deadlines.append(index)
+                elif action == "corporate_payroll" and tax is not None:
+                    corp = self.items[source.corporation]
+                    payroll_key = (corp, year)
+                    prior = payrolls.get(payroll_key, corp.payroll_ytd.get(year)) or YearToDate()
+                    key = (payroll_key, source.id, source.gross, source.withholding, source.ei_insurable, prior)
+                    if key not in cache:
+                        rate_key = (tax, year)
+                        if rate_key not in cache:
+                            cache[rate_key] = tax.payroll_rates(year)
+                        cache[key] = monthly_pay(
+                            source.gross,
+                            source.withholding,
+                            prior,
+                            year=tax.payroll_rate_year(year),
+                            rates=cache[rate_key],
+                            ei_insurable=source.ei_insurable,
+                        )
+                    pay, payrolls[payroll_key] = cache[key]
+                    self.flows[index].append((day, -float(pay.net)))
                 else:
-                    base_spending *= 1 + source.change_pct / 100
-            monthly_cost = base_spending + costs_by_year[year]
-            contributions = sum(_plan_amounts(person, year, month, gross, contributed))
-            if contributions > 0:
-                last_bill = max(last_bill, (index, 32))
-            monthly_flows = [
-                (0, -net_pay - pension_cash, False),
-                *flows[index],
-                (32, monthly_cost + contributions, False),
-            ]
-            checkpoints = {}
-            for day, amount, dated in sorted(monthly_flows, key=lambda flow: flow[0]):
-                net += amount
-                if not dated:
-                    regular += amount
-                running_peak = max(running_peak, net)
-                checkpoints[day] = (running_peak, regular)
-            self.peaks[index] = checkpoints
-        self.peak, _ = self._balances_at(*last_bill)
+                    self._scheduled_cash_event(source, index, day, year)
 
-    def _balances_at(self, index, day):
-        checkpoints = self.peaks.get(index)
-        if not checkpoints:
-            return 0.0, 0.0
-        return checkpoints[max(key for key in checkpoints if key <= day)]
+    def _outflow(self, index, day, amount):
+        if amount:
+            self.flows[index].append((day, float(amount)))
+            self.anchors.append((index, day))
 
-    def reserve(self, earmarks) -> float:
-        """Largest forecast gap or regular gap plus cash earmarked at the same checkpoint."""
-        amount = self.peak
-        for until in {day for day, _ in earmarks}:
-            index = month_index(until.year, until.month)
-            if self.start < index <= self.end:
-                day = 32 if until.day == monthrange(until.year, until.month)[1] else until.day
-                peak, regular = self._balances_at(index, day)
-                due = sum(value for ends, value in earmarks if ends >= until)
-                amount = max(amount, peak, due + regular)
-        return amount
-
-
-def _schedule_flows(person, schedule, start, end, flows, anchors, changes, items, tax):
-    payrolls = {}
-    start_year, _ = _period(start)
-    end_year, _ = _period(end)
-    for occurrence in schedule.life_events:
-        year = occurrence.year
-        if year < start_year or year > end_year:
-            continue
-        month = schedule.due_month(occurrence)
-        index = month_index(year, month)
-        if not start < index <= end:
-            continue
-        source = getattr(occurrence, "spec_source", None)
-        pension = getattr(occurrence.event, "__self__", None)
-        if isinstance(pension, CanadianPension) and pension.owner is person and tax is not None:
-            on = occurrence.event_args[0]
-            amount = pension.monthly_payment(on, rate_year=tax.rate_year(year)) - pension.monthly_withholding
-            flows[index].append((on.day, -float(amount), False))
-        if source is None:
-            if occurrence.event == person.spending.add_expense and occurrence.event_args:
-                bill_index = index + (occurrence.stage == "post_step")
-                if bill_index <= end:
-                    flows[bill_index].append((32, float(occurrence.event_args[0]), False))
-                    anchors.append((bill_index, 32))
-            continue
-        if getattr(source, "person", None) != getattr(person, "spec_id", None):
-            continue
-        day = occurrence.day or 1
+    def _scheduled_cash_event(self, source, index, day, year):
         action = getattr(source, "action", None)
-        if action in ("one_time_expense", "recurring_expense"):
-            # Spending events add a line to the combined end-of-month bills.
-            amount = source.amount if action == "one_time_expense" else source.amount_annual
-            flows[index].append((32, float(amount), False))
-            anchors.append((index, 32))
-        elif action == "change_spending":
-            changes[index].append(source)
-        elif action == "corporate_payroll" and tax is not None:
-            corp = items[source.corporation]
-            key = (corp, year)
-            pay, payrolls[key] = monthly_pay(
-                source.gross,
-                source.withholding,
-                payrolls.get(key, corp.payroll_ytd.get(year, YearToDate())),
-                year=tax.payroll_rate_year(year),
-                rates=tax.payroll_rates(year),
-                ei_insurable=source.ei_insurable,
-            )
-            flows[index].append((day, -float(pay.net), False))
-        elif action in ("rrsp_contribute", "contribute", "charitable_gift"):
-            account = items.get(getattr(source, "account", None))
+        if action in ("rrsp_contribute", "contribute", "charitable_gift", "reserve_cash"):
             amount = source.amount
-            if amount is None and account is not None and account.room is not None:
-                amount = account.room.forecast_contribution(source.deduction_year, year, source.room_fraction)
-            if amount:
-                flows[index].append((day, float(amount), True))
-                anchors.append((index, day))
+            if action == "rrsp_contribute":
+                account = self.items.get(source.account)
+                if amount is None and account is not None and account.room is not None:
+                    amount = account.room.forecast_contribution(source.deduction_year, year, source.room_fraction)
+                self.rrsp[source.deduction_year] += float(amount or 0)
+            self._outflow(index, day, amount)
+            if action == "reserve_cash" and self.in_window(source.release_on):
+                # The principal becomes spendable again. Ignore interest and any funding cap.
+                release = source.release_on
+                self.flows[month_index(release.year, release.month)].append((release.day - 0.5, -float(amount)))
+        elif action == "convert_currency" and source.direction == "buy_foreign":
+            self._outflow(index, day, money(source.units * source.cad_rate))
+        elif action == "exercise_private_options" and isinstance(self.items.get(source.bank), BankAccount):
+            grant = self.items.get(source.grant)
+            if grant is not None:
+                strike = money(source.quantity * grant.strike_price * (source.funding_fx or source.tax_fx))
+                self._outflow(index, day, strike + source.income_tax_withheld + source.payroll_withheld)

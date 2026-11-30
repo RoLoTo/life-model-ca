@@ -348,6 +348,9 @@ class DatedBridgeLine(HomeEquityLine):
         rate = Decimal(str(self.yearly_interest_rate)) / 1200
         return float(_cents(self.drawn_principal * rate))
 
+    def forecast_monthly_payment(self, paid: float) -> float:
+        return max(paid, self.monthly_payment) if self.drawn_principal else 0.0
+
     def service_month(self) -> float:
         """Pay accrued interest monthly under ``monthly_interest``; other modes settle at payoff."""
         if self.interest_mode != "monthly_interest" or not self.drawn_principal or self.person.is_deceased:

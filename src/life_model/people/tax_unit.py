@@ -1325,7 +1325,7 @@ class TaxUnit:
         return lines, total
 
     def _housing_and_debt_lines(
-        self, housing_by_member: dict[int, float], interest_by_member: dict[int, float]
+        self, housing_by_member: dict[int, float], interest_by_member: dict[int, float], allocation_costs: dict
     ) -> "tuple[list[_BillLine], float]":
         """This month's housing (home costs and a mortgage payment, rent) and personal-debt payments
         (car loans, credit cards, student loans: one payment each)."""
@@ -1343,14 +1343,21 @@ class TaxUnit:
                 housing += apartment.monthly_rent
                 rent = f"rent: {apartment.name}"
                 lines.append(_BillLine(apartment.monthly_rent, FlowKind.HOUSING, member, rent, sink=rent))
+            policy = member.cash_allocation
+            forecast = policy is not None and policy.liquidity is not None
+            forecast_debt = {}
             debt_paid = 0.0
             for debt, paid, debt_interest, before, after in member.debt_service.service_month_detail():
                 debt_paid += paid
+                if forecast:
+                    forecast_debt[debt] = debt.forecast_monthly_payment(paid)
                 interest += debt_interest
                 lines.extend(_loan_lines(member, debt, paid, debt_interest, before, after, FlowKind.DEBT_SERVICE))
             housing_by_member[uid] = housing_by_member.get(uid, 0.0) + housing
             interest_by_member[uid] = interest_by_member.get(uid, 0.0) + interest
             total += housing + debt_paid
+            if forecast or (policy is not None and policy.buffer_months):
+                allocation_costs[member] = (housing + debt_paid, housing, forecast_debt)
         return lines, total
 
     def settle_month(self):
@@ -1374,7 +1381,8 @@ class TaxUnit:
             tax_lines, tax_payments = [], 0.0
         debt_lines, carried = self._carried_debt_lines(interest_by_member)
         spending_lines, spending = self._spending_lines(spending_by_member)
-        housing_lines, housing = self._housing_and_debt_lines(housing_by_member, interest_by_member)
+        allocation_costs = {}
+        housing_lines, housing = self._housing_and_debt_lines(housing_by_member, interest_by_member, allocation_costs)
         bill_lines = tax_lines + debt_lines + spending_lines + housing_lines
         bills = tax_payments + carried + spending + housing
         when = f"{model.year}-{model.month:02d}"
@@ -1398,17 +1406,17 @@ class TaxUnit:
             self.members[0].add_debt(shortfall, to_account=payer, cause=f"unpaid {when} bills")
         runner = getattr(model, "_cash_allocation_runner", None)
         if runner is not None:
-            for member in self.living_members:
-                policy = member.cash_allocation
-                if policy is not None and (policy.buffer_months or policy.liquidity is not None):
-                    uid = member.unique_id
-                    housing = housing_by_member.get(uid, 0.0)
-                    other = sum(
-                        line.amount
-                        for line in (*tax_lines, *debt_lines)
-                        if line.member is member and line.from_account is None
-                    )
-                    runner.monthly_bills[member] = (spending_by_member.get(uid, 0.0) + housing + other, housing)
+            for member, (paid, housing, forecast_debt) in allocation_costs.items():
+                other = sum(
+                    line.amount
+                    for line in (*tax_lines, *debt_lines)
+                    if line.member is member and line.from_account is None
+                )
+                runner.monthly_bills[member] = (
+                    spending_by_member.get(member.unique_id, 0.0) + paid + other,
+                    housing,
+                    forecast_debt,
+                )
         for member in self.members:
             uid = member.unique_id
             member.stat_money_spent = snap_money(member.stat_money_spent + spending_by_member.get(uid, 0.0))

@@ -602,6 +602,7 @@ class TestCashAllocationReadiness(unittest.TestCase):
         runner = partial.model._cash_allocation_runner
         _, rate = runner.marginal_rates[partial.people["alex"]]
         self.assertEqual(rate, allocations(full)[0].details["marginal_rate"])
+        self.assertEqual(allocations(partial)[-1].details["marginal_rate"], rate)
 
     def test_opening_year_to_date_statement_uses_january(self):
         raw = self.rate_inputs()
@@ -776,5 +777,273 @@ class TestCashAllocationReadiness(unittest.TestCase):
         event = allocations(built)[0]
         self.assertEqual(event.details["tax_holdback"], 500)
         self.assertEqual(event.details["year_end_tax_holdback"], 300)
+        self.assertEqual(event.details["year_end_surplus"], event.details["year_end_cash_before"] - 1300)
         self.assertEqual(event.details["targets"][0]["amount"], 100)
         self.assertEqual(built.items["bank"].balance, 1300)
+
+
+class TestLiquidityReview(unittest.TestCase):
+    def raw(self, **options):
+        raw = ontario(
+            inputs(order=["invest"], targets=[{"id": "invest"}], liquidity={"lookahead_months": 12}, **options)
+        )
+        raw["people"][0]["accounts"][0]["balance"] = 152000
+        return raw
+
+    def rrsp(self, raw, *, amount=30000, month=2):
+        person = raw["people"][0]
+        person["rrsp_room"] = {"available": 30000, "deduction_limits": {2026: 30000}}
+        person["accounts"].append(
+            {
+                "kind": "rrsp",
+                "id": "rrsp",
+                "balance": 0,
+                "growth_pct": 0,
+                "owner_birth": "1986-01-01",
+                "convert_at_maturity": False,
+            }
+        )
+        raw["events"].append(
+            {
+                "action": "rrsp_contribute",
+                "person": "alex",
+                "account": "rrsp",
+                "bank": "bank",
+                "amount": amount,
+                "deduction_year": 2026,
+                "at": {"year": 2026, "month": month, "day": 1},
+            }
+        )
+
+    def first(self, raw):
+        built = build(raw)
+        built.model.step()
+        return allocations(built)[0].details
+
+    def test_bridge_payment_in_buffer_and_forecast(self):
+        raw = self.raw(buffer_months=2)
+        raw["people"][0]["debts"] = [
+            {
+                "kind": "bridge_line",
+                "id": "bridge",
+                "credit_limit": 200000,
+                "rate_pct": 6,
+                "drawn_principal": 200000,
+                "interest_mode": "monthly_interest",
+                "accrued_through": "2026-01-01",
+            }
+        ]
+        self.rrsp(raw, amount=10000, month=5)
+        details = self.first(raw)
+        self.assertAlmostEqual(details["buffer"], 4038.36)
+        self.assertAlmostEqual(details["liquidity_reserve"], 16057.54)
+
+    def test_earmark_and_earlier_dated_bill_are_additive(self):
+        raw = self.raw(reserves=[{"until": "2026-06-01", "amount": 100000}])
+        raw["people"][0]["spending"]["amount_annual"] = 24000
+        self.rrsp(raw)
+        self.assertEqual(self.first(raw)["reserved_cash"], 142000)
+
+    def test_earmarks_are_spent_at_each_deadline(self):
+        raw = self.raw(reserves=[{"until": "2026-03-01", "amount": 10000}, {"until": "2026-06-01", "amount": 20000}])
+        raw["people"][0]["spending"]["amount_annual"] = 12000
+        self.assertEqual(self.first(raw)["reserved_cash"], 38000)
+
+    def test_policy_rrsp_reserve_is_deduplicated_by_deduction_year(self):
+        raw = self.raw(reserve_rrsp_fraction="1", reserves=[{"until": "2026-06-01", "amount": 100000}])
+        raw["people"][0]["spending"]["amount_annual"] = 24000
+        self.rrsp(raw)
+        self.assertEqual(self.first(raw)["reserved_cash"], 142000)
+
+    def test_unsettled_ontario_payable_anchors_regular_deficits(self):
+        raw = self.raw(reserve_ontario_tax=True)
+        raw["meta"].update(start="2026-12", end_year=2027)
+        raw["meta"]["ontario_retirement_tax"]["settlement_dates"][2027] = "2028-04-30"
+        raw["people"][0]["tfsa_room"]["annual_limits"][2027] = 7000
+        raw["people"][0]["spending"]["amount_annual"] = 24000
+        raw["events"] = [
+            {
+                "id": "interest",
+                "person": "alex",
+                "action": "ontario_tax_statement",
+                "taxable_interest": 80000,
+                "at": {"year": 2026, "month": 12, "day": 1},
+            }
+        ]
+        self.assertEqual(self.first(raw)["liquidity_reserve"], 9000)
+
+    def test_refund_is_not_an_anchor(self):
+        raw = self.raw()
+        raw["meta"]["ontario_retirement_tax"]["opening_balances"] = {
+            2025: {"balance": -100, "settles_on": "2026-04-30"},
+        }
+        raw["people"][0]["spending"]["amount_annual"] = 24000
+        self.assertEqual(self.first(raw)["liquidity_reserve"], 0)
+
+    def test_no_estimate_when_liquidity_uses_all_cash(self):
+        raw = self.raw(reserve_ontario_tax=True)
+        raw["people"][0]["cash_allocation"]["order"] = "after_tax_cost"
+        raw["events"] = [
+            {
+                "action": "one_time_expense",
+                "person": "alex",
+                "amount": 200000,
+                "at": {"year": 2026, "month": 2, "day": 1},
+            }
+        ]
+        built = build(raw)
+        with patch.object(built.model.income_tax_policy, "allocation_draft_return") as draft:
+            built.model.step()
+        draft.assert_not_called()
+        self.assertFalse(built.model._cash_allocation_runner.marginal_rates)
+
+    def test_ytd_interest_statement_does_not_scale_booked_interest_as_ytd(self):
+        raw = self.raw()
+        raw["meta"]["start"] = "2026-10"
+        owner = raw["people"][0]
+        owner["accounts"][0].update(balance=2_000_000, interest_pct=4)
+        owner["cash_allocation"]["order"] = "after_tax_cost"
+        base = self.first(raw)["marginal_rate"]
+        raw["events"] = [
+            {
+                "id": "interest",
+                "person": "alex",
+                "action": "ontario_tax_statement",
+                "taxable_interest": 100,
+                "at": {"year": 2026, "month": 10, "day": 1},
+            }
+        ]
+        self.assertAlmostEqual(self.first(raw)["marginal_rate"], base, delta=0.01)
+
+    def test_schedule_forecasts_retirement_and_job_changes(self):
+        options = (
+            ({"action": "retire"}, 16000),
+            ({"action": "change_job", "job": "job", "salary_annual": 12000}, 16000),
+            (
+                {
+                    "action": "change_job",
+                    "job": "job",
+                    "stop": True,
+                    "new_job": {"id": "new", "company": "Example", "salary_annual": 12000},
+                },
+                13000,
+            ),
+        )
+        for change, expected in options:
+            with self.subTest(change=change):
+                raw = without_tfsa(self.raw())
+                del raw["meta"]["ontario_retirement_tax"]
+                person = raw["people"][0]
+                person["spending"]["amount_annual"] = 24000
+                person["jobs"] = [{"id": "job", "company": "Example", "salary_annual": 36000}]
+                raw["events"] = [
+                    {"person": "alex", "at": {"year": 2026, "month": 3, "day": 1}, **change},
+                    {
+                        "action": "one_time_expense",
+                        "person": "alex",
+                        "amount": 10000,
+                        "at": {"year": 2026, "month": 5, "day": 1},
+                    },
+                ]
+                self.assertEqual(self.first(raw)["liquidity_reserve"], expected)
+
+    def test_cash_payoff_and_repayment_are_forecast(self):
+        raw = self.raw()
+        raw["people"][0]["debts"] = [
+            {
+                "kind": "bridge_line",
+                "id": "bridge",
+                "credit_limit": 50000,
+                "rate_pct": 0,
+                "drawn_principal": 20000,
+                "accrued_through": "2026-01-01",
+            }
+        ]
+        raw["events"] = [
+            {
+                "action": "repay_bridge",
+                "person": "alex",
+                "bridge": "bridge",
+                "amount": 15000,
+                "at": {"year": 2026, "month": 2, "day": 1},
+            },
+            {
+                "action": "pay_mortgage_at_maturity",
+                "person": "alex",
+                "home": "home",
+                "interest_due": 500,
+                "at": {"year": 2026, "month": 3, "day": 1},
+            },
+        ]
+        self.assertEqual(self.first(raw)["liquidity_reserve"], 134500)
+
+    def test_month_bucket_reflects_queue_changes(self):
+        built = build(self.raw())
+        schedule = built.life_events
+        self.assertEqual(schedule.events_in_month(2026, 2), ())
+        event = LifeEvent(2026, "Expense", built.people["alex"].spending.add_expense, 500, month=2)
+        schedule.add(event)
+        self.assertEqual(schedule.events_in_month(2026, 2), (event,))
+        built.model.step()
+        self.assertEqual(allocations(built)[0].details["liquidity_reserve"], 1500)
+        built.model.step()
+        self.assertEqual(schedule.events_in_month(2026, 2), ())
+
+    def test_option_fx_and_reserve_cash_use_the_same_timeline(self):
+        from .test_foreign_cash import foreign_account, fx_event
+        from .test_private_option_exercise import option_scenario
+
+        raw = option_scenario()
+        raw["people"][0]["accounts"] += [
+            foreign_account(),
+            {"kind": "brokerage", "id": "invest", "balance": 0, "growth_pct": 0},
+        ]
+        raw["people"][0]["cash_allocation"] = {
+            "order": ["invest"],
+            "targets": [{"id": "invest"}],
+            "liquidity": {"lookahead_months": 12},
+        }
+        raw["events"] = [
+            raw["events"][1],
+            fx_event(2027, 1, 9, "1.4", direction="buy_foreign", units=1000),
+            {
+                "action": "reserve_cash",
+                "person": "owner",
+                "bank": "bank",
+                "amount": 3000,
+                "at": {"year": 2027, "month": 2, "day": 1},
+                "release_on": "2027-03-01",
+            },
+        ]
+        self.assertEqual(self.first(raw)["liquidity_reserve"], 10100)
+
+    def test_forecast_applies_scheduled_purchase_and_renewal_terms(self):
+        raw = self.raw()
+        raw["people"][0]["housing"] = []
+        raw["events"] = [
+            {
+                "action": "buy_home",
+                "person": "alex",
+                "at": {"year": 2026, "month": 2, "day": 1},
+                "home": {
+                    "id": "home",
+                    "kind": "home",
+                    "purchase_price": 121000,
+                    "down_payment": 1000,
+                    "pmi": False,
+                    "closing_cost_pct": 0,
+                    "expenses": {"hoa_monthly": 100},
+                    "mortgage": {"original_amount": 120000, "term_months": 120, "rate_pct": 0},
+                },
+            },
+            {
+                "action": "renew_mortgage",
+                "person": "alex",
+                "home": "home",
+                "rate_pct": 0,
+                "at": {"year": 2026, "month": 3, "day": 1},
+                "amortization_months": 70,
+            },
+        ]
+        self.rrsp(raw, amount=10000, month=4)
+        self.assertEqual(self.first(raw)["liquidity_reserve"], 12900)

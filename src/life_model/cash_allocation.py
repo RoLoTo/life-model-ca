@@ -15,7 +15,7 @@ from .account.brokerage import BrokerageAccount
 from .account.canadian import CanadianTFSA
 from .debt.liability import Liability
 from .lifeevents import LifeEvents
-from .liquidity import CashAllocationLiquidity, LiquidityForecast
+from .liquidity import CashAllocationLiquidity, Earmark, LiquidityForecast
 from .model import Event, EventKind, LifeModelAgent, snap_money
 from .policies import available_cash_after_tax, cash_above_floor, move_from_bank, planned_rrsp_cash_reserve
 from .tax.ontario_policy import OntarioRetirementPolicy
@@ -96,6 +96,17 @@ def _active_earmarks(person: "Person", when: date, reserves: list[CashAllocation
 
 def _dated_reserves(person: "Person", when: date, reserves: list[CashAllocationReserve]) -> float:
     return sum(amount for _, amount in _active_earmarks(person, when, reserves))
+
+
+def _forecast_earmarks(person, when, reserves):
+    for reserve in reserves:
+        if not reserve.active(when):
+            continue
+        if reserve.amount:
+            yield Earmark(reserve.until, reserve.amount)
+        if reserve.rrsp_fraction:
+            amount = planned_rrsp_cash_reserve(person, when.year, reserve.rrsp_fraction)
+            yield Earmark(reserve.until, amount, when.year)
 
 
 def _liability_id(debt: Liability) -> str:
@@ -231,7 +242,9 @@ class CashAllocationRunner(LifeModelAgent):
         super().__init__(model)
         self.people: list[Person] = []
         self.schedule = schedule
-        self.monthly_bills: dict[Person, tuple[float, float]] = {}
+        self.monthly_bills: dict[Person, tuple[float, float, dict]] = {}
+        self.forecast_cache_year = None
+        self.forecast_cache = {}
         self.pending: list[tuple[Person, CashAllocationPolicy, date, Event]] = []
         self.marginal_rates: dict[Person, tuple[int, float]] = {}
         schedule.month_end_callbacks.append(self.allocate)
@@ -256,7 +269,7 @@ class CashAllocationRunner(LifeModelAgent):
             if policy is None or person.is_deceased:
                 continue
             year_end = when.month == 12 and any(t.timing == "year_end" for t in policy.targets or ())
-            bills, _ = self.monthly_bills.get(person, (0.0, 0.0))
+            bills, _, _ = self.monthly_bills.get(person, (0.0, 0.0, {}))
             buffer = policy.buffer_months * bills
             rrsp = planned_rrsp_cash_reserve(person, when.year, policy.reserve_rrsp_fraction)
             dated = _dated_reserves(person, when, policy.reserves)
@@ -280,7 +293,7 @@ class CashAllocationRunner(LifeModelAgent):
                 self.pending.append((person, policy, when, event))
             self.model.event_log.add(event)
 
-    def tax_estimates(self, person, policy, when, cash, event, timing, *, fundable: bool) -> float:
+    def tax_estimates(self, person, policy, when, cash, event, timing, *, fundable: bool, draft=None) -> float:
         tax = getattr(person.model, "income_tax_policy", None)
         ontario = isinstance(tax, OntarioRetirementPolicy) and tax.owner is person
         if policy.reserve_ontario_tax and not ontario:
@@ -292,8 +305,7 @@ class CashAllocationRunner(LifeModelAgent):
             return marginal
 
         needs_marginal = ontario and policy.order == "after_tax_cost" and cache_year != when.year
-        draft = None
-        if needs_marginal and policy.reserve_ontario_tax and tax.needs_allocation_draft():
+        if draft is None and needs_marginal and policy.reserve_ontario_tax and tax.needs_allocation_draft():
             draft = tax.allocation_draft_return()
         if needs_marginal:
             marginal = tax.projected_marginal_rate() if draft is None else tax.projected_marginal_rate(draft=draft)
@@ -307,7 +319,7 @@ class CashAllocationRunner(LifeModelAgent):
         details = event.details
         if details["tax_holdback_phase"] is None:
             details.update(tax_holdback=holdback, tax_holdback_phase=timing)
-        if timing == "year_end" and details["tax_holdback_phase"] == "month_end":
+        if timing == "year_end":
             details["year_end_tax_holdback"] = holdback
         return marginal
 
@@ -318,30 +330,72 @@ class CashAllocationRunner(LifeModelAgent):
         candidates = _prepare(person, policy, when, base_reserved, timing=timing)
         fundable = any(c.reason is None for c in candidates)
         reserved = base_reserved
-        forecast = None
+        target_reserves = {c.target.id: base_reserved + c.reserves for c in candidates}
+        draft = None
         if policy.liquidity is not None and fundable:
-            _, housing_and_debt = self.monthly_bills.get(person, (0.0, 0.0))
+            _, housing, debts = self.monthly_bills.get(person, (0.0, 0.0, {}))
+            if self.forecast_cache_year != when.year:
+                self.forecast_cache_year = when.year
+                self.forecast_cache.clear()
             forecast = LiquidityForecast(
                 person,
                 self.schedule,
                 when,
                 policy.liquidity.lookahead_months,
-                housing_and_debt,
+                housing,
+                debts,
                 holds_ontario_tax=policy.reserve_ontario_tax,
+                cache=self.forecast_cache,
             )
-            earmarks = _active_earmarks(person, when, policy.reserves)
-            reserved = max(base_reserved, policy.cash_floor + details["buffer"] + forecast.reserve(earmarks))
+            earmarks = list(_forecast_earmarks(person, when, policy.reserves))
+            if details["rrsp_reserve"]:
+                earmarks.append(Earmark(date(when.year, 12, 31), details["rrsp_reserve"], when.year))
+            floor = policy.cash_floor + details["buffer"]
+            target_earmarks = {
+                c.target.id: list(_forecast_earmarks(person, when, c.target.reserves))
+                for c in candidates
+                if c.reason is None and c.reserves
+            }
+
+            def reserve_for_targets(due=None):
+                global_reserve = max(base_reserved, floor + forecast.reserve(earmarks, draft_payable_on=due))
+                return global_reserve, {
+                    c.target.id: max(
+                        global_reserve,
+                        base_reserved + c.reserves,
+                        floor + forecast.reserve(earmarks + target_earmarks[c.target.id], draft_payable_on=due)
+                        if c.target.id in target_earmarks
+                        else 0.0,
+                    )
+                    for c in candidates
+                }
+
+            def has_surplus(candidate, amounts):
+                available = _available_cash(candidate.balance(person), 0.0, amounts[candidate.target.id], timing=timing)
+                return candidate.reason is None and available >= (1 if timing == "year_end" else 0.01)
+
+            reserved, target_reserves = reserve_for_targets()
+            fundable = any(has_surplus(c, target_reserves) for c in candidates)
+            tax = getattr(person.model, "income_tax_policy", None)
+            if (
+                fundable
+                and policy.reserve_ontario_tax
+                and isinstance(tax, OntarioRetirementPolicy)
+                and tax.owner is person
+            ):
+                due = tax.settlement_dates[when.year]
+                if when.year not in tax.returns and forecast.in_window(due):
+                    draft = tax.allocation_draft_return()
+                    if draft.balance > 0:
+                        reserved, target_reserves = reserve_for_targets(due)
+                        fundable = any(has_surplus(c, target_reserves) for c in candidates)
         if policy.liquidity is not None:
             key = "liquidity_reserve" if timing == "month_end" else "year_end_liquidity_reserve"
             details[key] = reserved - base_reserved
             if timing == "month_end":
                 details["reserved_cash"] = reserved
-        marginal = self.tax_estimates(person, policy, when, cash, event, timing, fundable=fundable)
-        holdback = (
-            event.details["tax_holdback"]
-            if timing == "month_end"
-            else event.details.get("year_end_tax_holdback", event.details["tax_holdback"])
-        )
+        marginal = self.tax_estimates(person, policy, when, cash, event, timing, fundable=fundable, draft=draft)
+        holdback = details["tax_holdback"] if timing == "month_end" else details.get("year_end_tax_holdback", 0.0)
         surplus = _available_cash(cash, holdback, reserved, timing=timing)
         ranked = policy.order == "after_tax_cost"
         cash_rate = _cash_rate(person, cash, marginal) if ranked else None
@@ -355,19 +409,14 @@ class CashAllocationRunner(LifeModelAgent):
         if timing == "month_end":
             event.details.update(cash_before=cash, surplus=surplus, cash_rate_pct=cash_rate, marginal_rate=marginal)
         else:
-            event.details.update(year_end_cash_before=cash, year_end_surplus=surplus)
+            details.update(year_end_cash_before=cash, year_end_surplus=surplus, year_end_tax_holdback=holdback)
+            if details["tax_holdback_phase"] == "year_end":
+                details.update(marginal_rate=marginal, cash_rate_pct=cash_rate)
 
         for candidate in candidates:
-            target_reserved = reserved
-            if candidate.reserves:
-                target_reserved = max(reserved, base_reserved + candidate.reserves)
-                if forecast is not None:
-                    target_earmarks = _active_earmarks(person, when, candidate.target.reserves)
-                    target_reserved = max(
-                        target_reserved,
-                        policy.cash_floor + details["buffer"] + forecast.reserve(earmarks + target_earmarks),
-                    )
-            available = _available_cash(candidate.balance(person), holdback, target_reserved, timing=timing)
+            available = _available_cash(
+                candidate.balance(person), holdback, target_reserves[candidate.target.id], timing=timing
+            )
             target_id = candidate.target.id
             amount, reason = _fund(person, candidate, when, available, scores.get(target_id), cash_rate)
             event.details["targets"].append(

@@ -773,29 +773,32 @@ class OntarioRetirementPolicy:
             draft = self.returns.get(year) or self.allocation_draft_return()
         inputs = draft.tax_inputs
         deduction = self.rrsp_deductions.get(year, _ZERO)
-        has_ytd = any(
-            y == year
-            and (item.employment is not None or item.taxable_interest or item.cpp_retirement or item.oas_benefits)
-            for (y, _), item in self.statements.items()
-        )
-        elapsed = model.month if has_ytd else model.month - model.start_month + 1
-        scale = D(12) / elapsed
+        statements = [item for (y, _), item in self.statements.items() if y == year]
+        simulated_extra = D(12) / (model.month - model.start_month + 1) - 1
+        calendar_extra = D(12) / model.month - 1
         facts = draft.working_income
-        recurring = (
-            facts["salary"]
-            + facts.get("rental_net_income", _ZERO)
-            + facts.get("reported_interest", _ZERO)
-            + inputs.booked_interest
+        reported_salary = sum((item.employment.salary for item in statements if item.employment is not None), _ZERO)
+        reported_cpp = sum((item.cpp_retirement for item in statements), _ZERO)
+        reported_oas = sum((item.oas_benefits for item in statements), _ZERO)
+        salary_extra = (facts["salary"] - reported_salary) * simulated_extra + reported_salary * calendar_extra
+        recurring_extra = (
+            salary_extra
+            + (facts.get("rental_net_income", _ZERO) + inputs.booked_interest) * simulated_extra
+            + facts.get("reported_interest", _ZERO) * calendar_extra
         )
         # Automatic minima catch up to the calendar month even in a partial opening year.
         minimums_extra = inputs.automatic_rrif_minimums * (D(12) / model.month - 1)
         inputs = replace(
             inputs,
-            income=inputs.income + recurring * (scale - 1) + minimums_extra,
+            income=inputs.income + recurring_extra + minimums_extra,
             eligible_pension=inputs.eligible_pension + (minimums_extra if inputs.age >= 65 else _ZERO),
-            salary=inputs.salary + facts["salary"] * (scale - 1),
-            cpp_retirement=inputs.cpp_retirement * scale,
-            oas_benefits=inputs.oas_benefits * scale,
+            salary=inputs.salary + salary_extra,
+            cpp_retirement=inputs.cpp_retirement
+            + (inputs.cpp_retirement - reported_cpp) * simulated_extra
+            + reported_cpp * calendar_extra,
+            oas_benefits=inputs.oas_benefits
+            + (inputs.oas_benefits - reported_oas) * simulated_extra
+            + reported_oas * calendar_extra,
         )
         return self._incremental_rate(inputs, deduction, inputs.calculate(deduction))
 
