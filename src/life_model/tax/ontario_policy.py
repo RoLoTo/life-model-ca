@@ -777,14 +777,14 @@ class OntarioRetirementPolicy:
         simulated_extra = D(12) / (model.month - model.start_month + 1) - 1
         calendar_extra = D(12) / model.month - 1
         facts = draft.working_income
-        reported_salary = sum((item.employment.salary for item in statements if item.employment is not None), _ZERO)
-        reported_cpp = sum((item.cpp_retirement for item in statements), _ZERO)
-        reported_oas = sum((item.oas_benefits for item in statements), _ZERO)
-        salary_extra = (facts["salary"] - reported_salary) * simulated_extra + reported_salary * calendar_extra
+        reported_interest = facts.get("reported_interest", _ZERO)
+        salary_extra = facts["salary"] * (
+            calendar_extra if any(item.employment is not None for item in statements) else simulated_extra
+        )
         recurring_extra = (
             salary_extra
-            + (facts.get("rental_net_income", _ZERO) + inputs.booked_interest) * simulated_extra
-            + facts.get("reported_interest", _ZERO) * calendar_extra
+            + facts.get("rental_net_income", _ZERO) * simulated_extra
+            + (inputs.booked_interest + reported_interest) * (calendar_extra if reported_interest else simulated_extra)
         )
         # Automatic minima catch up to the calendar month even in a partial opening year.
         minimums_extra = inputs.automatic_rrif_minimums * (D(12) / model.month - 1)
@@ -794,11 +794,9 @@ class OntarioRetirementPolicy:
             eligible_pension=inputs.eligible_pension + (minimums_extra if inputs.age >= 65 else _ZERO),
             salary=inputs.salary + salary_extra,
             cpp_retirement=inputs.cpp_retirement
-            + (inputs.cpp_retirement - reported_cpp) * simulated_extra
-            + reported_cpp * calendar_extra,
+            * (1 + (calendar_extra if any(item.cpp_retirement for item in statements) else simulated_extra)),
             oas_benefits=inputs.oas_benefits
-            + (inputs.oas_benefits - reported_oas) * simulated_extra
-            + reported_oas * calendar_extra,
+            * (1 + (calendar_extra if any(item.oas_benefits for item in statements) else simulated_extra)),
         )
         return self._incremental_rate(inputs, deduction, inputs.calculate(deduction))
 

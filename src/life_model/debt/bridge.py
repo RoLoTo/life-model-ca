@@ -348,8 +348,20 @@ class DatedBridgeLine(HomeEquityLine):
         rate = Decimal(str(self.yearly_interest_rate)) / 1200
         return float(_cents(self.drawn_principal * rate))
 
-    def forecast_monthly_payment(self, paid: float) -> float:
-        return max(paid, self.monthly_payment) if self.drawn_principal else 0.0
+    def _forecast_interest(self, days: int) -> Decimal:
+        base = self.drawn_principal + self.capitalized_interest
+        return _cents(base * Decimal(str(self.yearly_interest_rate)) * days / 36500)
+
+    def forecast_monthly_payment(self, paid: float, *, days: int) -> float:
+        if self.interest_mode != "monthly_interest":
+            return 0.0
+        return float(self._forecast_interest(days))
+
+    def forecast_payoff_amount(self, when: date) -> float:
+        if self.interest_mode != "monthly_interest":
+            return super().forecast_payoff_amount(when)
+        # Earlier months' interest is billed separately. The payoff pays interest only since month start.
+        return float(self.drawn_principal + self.capitalized_interest + self._forecast_interest(when.day - 1))
 
     def service_month(self) -> float:
         """Pay accrued interest monthly under ``monthly_interest``; other modes settle at payoff."""

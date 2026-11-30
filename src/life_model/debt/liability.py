@@ -55,9 +55,13 @@ class Liability(LifeModelAgent, ABC):
     def service_month(self) -> float:
         """Apply the scheduled monthly payment and return the amount paid."""
 
-    def forecast_monthly_payment(self, paid: float) -> float:
+    def forecast_monthly_payment(self, paid: float, *, days: int) -> float:
         """Estimate the next scheduled payment from this month's actual servicing."""
         return paid if self.balance > 0 else 0.0
+
+    def forecast_payoff_amount(self, when: date) -> float:
+        """Quote a future payoff after debts have been serviced through the preceding month."""
+        return self.payoff_amount(when)
 
     def prepay_capacity(self, when: date) -> float:
         """Maximum extra payment up to the payoff amount and any lender limits."""

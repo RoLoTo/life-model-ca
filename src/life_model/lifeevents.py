@@ -23,8 +23,10 @@ Events on the same day keep their scheduled order.
 
 import calendar
 import warnings
-from collections.abc import Callable
+from collections import OrderedDict
+from collections.abc import Callable, MutableSequence
 from datetime import date
+from itertools import count
 from typing import ClassVar
 
 from .model import Event, EventKind, LifeModelAgent
@@ -50,6 +52,45 @@ class LifeEventRecord(Event):
         self.stage = stage
 
 
+class _PendingEvents(MutableSequence["LifeEvent"]):
+    """List-style access to the queued events in schedule order."""
+
+    def __init__(self, schedule):
+        self.schedule = schedule
+
+    def __len__(self):
+        return len(self.schedule._pending)
+
+    def __iter__(self):
+        return iter(self.schedule._pending.values())
+
+    def __getitem__(self, index):
+        return list(self)[index]
+
+    def __setitem__(self, index, value):
+        events = list(self)
+        events[index] = value
+        self.schedule._replace_queue(events)
+
+    def __delitem__(self, index):
+        events = list(self)
+        del events[index]
+        self.schedule._replace_queue(events)
+
+    def __eq__(self, other):
+        if isinstance(other, (list, _PendingEvents)):
+            return list(self) == list(other)
+        return NotImplemented
+
+    def insert(self, index, event):
+        events = list(self)
+        events.insert(index, event)
+        self.schedule._replace_queue(events)
+
+    def append(self, event):
+        self.schedule._enqueue(event)
+
+
 class LifeEvents(LifeModelAgent):
     # Fire pre_step events before RMDs (-10) and income (0); post_step events after the rest of the
     # month's post_step.
@@ -72,11 +113,23 @@ class LifeEvents(LifeModelAgent):
         """
         super().__init__(model)
         self.allow_past = allow_past
-        self.life_events: list[LifeEvent] = []
-        self._month_buckets: dict[tuple[int, int], list[LifeEvent]] | None = None
+        self._pending = OrderedDict()
+        self._event_ids = count()
+        self._month_buckets = {}
+        self._month_views: dict[tuple[int, int], tuple[LifeEvent, ...]] = {}
+        self._life_events = _PendingEvents(self)
         self.month_end_callbacks: list[Callable[[date], None]] = []
         for life_event in [] if life_events is None else life_events:
             self.add(life_event)
+
+    @property
+    def life_events(self) -> MutableSequence["LifeEvent"]:
+        """Pending events in schedule order."""
+        return self._life_events
+
+    @life_events.setter
+    def life_events(self, events) -> None:
+        self._replace_queue(list(events))
 
     def due_month(self, life_event: "LifeEvent") -> int:
         """The month ``life_event`` fires in: its own ``month``, else the first simulated month of its
@@ -86,12 +139,37 @@ class LifeEvents(LifeModelAgent):
         return self.model.start_month if life_event.year == self.model.start_year else 1
 
     def events_in_month(self, year: int, month: int) -> tuple["LifeEvent", ...]:
-        """Return the queued events in their schedule order for one month."""
-        if self._month_buckets is None:
-            self._month_buckets = {}
-            for event in self.life_events:
-                self._month_buckets.setdefault((event.year, self.due_month(event)), []).append(event)
-        return tuple(self._month_buckets.get((year, month), ()))
+        """Return an immutable view of this month's events in schedule order."""
+        key = (year, month)
+        bucket = self._month_buckets.get(key)
+        if not bucket:
+            return ()
+        if key not in self._month_views:
+            self._month_views[key] = tuple(bucket.values())
+        return self._month_views[key]
+
+    def _enqueue(self, event: "LifeEvent", *, before_same_day: bool = False) -> None:
+        token = next(self._event_ids)
+        self._pending[token] = event
+        event._schedules.add(self)
+        key = (event.year, self.due_month(event))
+        bucket = self._month_buckets.get(key)
+        if bucket is None:
+            bucket = self._month_buckets[key] = OrderedDict()
+        bucket[token] = event
+        self._month_views.pop(key, None)
+        if before_same_day:
+            self._pending.move_to_end(token, last=False)
+            bucket.move_to_end(token, last=False)
+
+    def _replace_queue(self, events: list["LifeEvent"]) -> None:
+        for event in self._pending.values():
+            event._schedules.discard(self)
+        self._pending.clear()
+        self._month_buckets.clear()
+        self._month_views.clear()
+        for event in events:
+            self._enqueue(event)
 
     def add(self, life_event: "LifeEvent", *, before_same_day: bool = False) -> None:
         """Schedule an event, optionally before events already queued for its day and stage."""
@@ -112,16 +190,7 @@ class LifeEvents(LifeModelAgent):
                 UserWarning,
                 stacklevel=2,
             )
-        if self._month_buckets is not None:
-            bucket = self._month_buckets.setdefault((life_event.year, self.due_month(life_event)), [])
-            if before_same_day:
-                bucket.insert(0, life_event)
-            else:
-                bucket.append(life_event)
-        if before_same_day:
-            self.life_events.insert(0, life_event)
-        else:
-            self.life_events.append(life_event)
+        self._enqueue(life_event, before_same_day=before_same_day)
 
     def _repr_html_(self):
         table = "<table>"
@@ -137,31 +206,32 @@ class LifeEvents(LifeModelAgent):
     def _fire_stage(self, stage: str) -> None:
         """Fire this month's events scheduled for ``stage`` and drop them from the schedule."""
         year, month = self.model.year, self.model.month
-        if self._month_buckets is None:
-            due = [x for x in self.life_events if x.year == year and x.stage == stage and self.due_month(x) == month]
-        else:
-            due = [x for x in self._month_buckets.get((year, month), ()) if x.stage == stage]
-        if due:
-            self.life_events = [x for x in self.life_events if x not in due]
-            if self._month_buckets is not None:
-                remaining = [x for x in self._month_buckets[(year, month)] if x not in due]
-                if remaining:
-                    self._month_buckets[(year, month)] = remaining
-                else:
-                    del self._month_buckets[(year, month)]
-        due.sort(key=lambda event: event.day or 1)
+        key = (year, month)
+        bucket = self._month_buckets.get(key)
+        due = []
+        if bucket:
+            due = [(token, event) for token, event in bucket.items() if event.stage == stage]
+            for token, event in due:
+                del self._pending[token]
+                del bucket[token]
+                event._schedules.discard(self)
+            if due:
+                self._month_views.pop(key, None)
+                if not bucket:
+                    del self._month_buckets[key]
+                due.sort(key=lambda entry: entry[1].day or 1)
         if stage == "post_step" and self.month_end_callbacks:
             last_day = calendar.monthrange(year, month)[1]
-            for event in due:
+            for _, event in due:
                 if event.day != last_day:
                     self._fire_one(event, stage)
             for callback in self.month_end_callbacks:
                 callback(date(year, month, last_day))
-            for event in due:
+            for _, event in due:
                 if event.day == last_day:
                     self._fire_one(event, stage)
         else:
-            for event in due:
+            for _, event in due:
                 self._fire_one(event, stage)
 
     def pre_step(self):
@@ -204,6 +274,7 @@ class LifeEvent:
         if stage not in LIFE_EVENT_STAGES:
             raise ValueError(f"Unknown life event stage {stage!r}; expected one of {LIFE_EVENT_STAGES}")
         self.year = year
+        self._schedules: set[LifeEvents] = set()
         self.set_date(month, day)
         self.name = name
         self.event = event
@@ -232,6 +303,8 @@ class LifeEvent:
                 raise ValueError(f"Life event day must be 1-{last_day} for {self.year}-{month:02d}, got {day}")
         self.month = month
         self.day = day
+        for schedule in tuple(self._schedules):
+            schedule._replace_queue(list(schedule.life_events))
 
     def eval_event(self, year, *, model=None) -> bool:
         """Run the event if it is scheduled for ``year`` (regardless of stage). Returns whether it ran.

@@ -88,6 +88,8 @@ def require_mortgage_payoff(
     if bridge is not None:
         bank = person.primary_bank_account
         credit = bridge.get_available_credit() if bank is not None and not bank.reserve else 0.0
+        if bridge is replace_with:
+            credit = max(0.0, snap_money(credit - replace_draw))
         gap = snap_money(_bridge_draw_amount(gap) - credit)
     if gap > 0:
         raise MortgagePayoffShortfall(

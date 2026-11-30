@@ -5,6 +5,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date
 from heapq import merge
+from itertools import takewhile
 from typing import NamedTuple
 
 from .account.bank import BankAccount
@@ -12,7 +13,7 @@ from .account.cash_reserve import CashReserve
 from .canada.payroll import YearToDate, monthly_pay
 from .canada.pensions import CanadianPension
 from .debt.terms import amortizing_payment, mortgage_rate_on_monthly_basis
-from .model import month_index
+from .model import month_index, round_money
 from .tax.ontario import money
 from .tax.payments import SETTLEMENT_MONTH
 from .work.job import _month
@@ -162,10 +163,29 @@ def _bought_home(event):
     return operating, mortgage
 
 
+class _BridgedPayoff(NamedTuple):
+    cash_due: float
+    credit: float
+    cash_floor: float
+
+    def required_before(self, required_after: float) -> float:
+        # Any cash above the event's floor pays the mortgage before the bridge funds the gap.
+        # To retain more than the floor after payoff, fund the entire unreplaced balance in cash.
+        if required_after > self.cash_floor:
+            return self.cash_due + required_after
+        return max(0.0, self.cash_due + self.cash_floor - self.credit)
+
+
+_HOUSING_ACTIONS = ("buy_home", "renew_mortgage", "pay_mortgage_at_maturity", "repay_bridge")
+
+
 class _Housing:
-    def __init__(self, person, housing, debts):
+    def __init__(self, person, housing, debts, *, horizon, dynamic):
         self.housing = housing
-        self.debts = {debt.allocation_id or id(debt): payment for debt, payment in debts.items()}
+        self.debts = {debt: paid for debt, paid in (debts or {}).items()}
+        self.monthly_costs = {}
+        bank = person.primary_bank_account
+        self.can_draw = bank is not None and not bank.reserve
         self.bridge_payments = defaultdict(float)
         self.rentals = []
         self.rental_costs = {}
@@ -188,18 +208,33 @@ class _Housing:
                     mortgage.monthly_payment + mortgage.extra_principal_monthly,
                 )
 
-    def monthly_cost(self, year):
+        self.flat_mortgage_cost = None
+        if not dynamic and all(m.balance >= horizon * m.payment for m in self.mortgages.values()):
+            self.flat_mortgage_cost = sum(m.payment for m in self.mortgages.values())
+
+    def monthly_cost(self, year, month):
         if year not in self.rental_costs:
             self.rental_costs[year] = sum(
                 float(cost - rent) for rent, cost in (r.month_amounts(year) for r in self.rentals)
             )
+        days = monthrange(year, month)[1] if self.debts else 0
+        if self.flat_mortgage_cost is not None:
+            key = (year, days)
+            if key not in self.monthly_costs:
+                self.monthly_costs[key] = (
+                    self.housing + self.rental_costs[year] + self.flat_mortgage_cost + self.debt_cost(days)
+                )
+            return self.monthly_costs[key]
         return (
             self.housing
             + sum(self.new_costs.values())
-            + sum(self.debts.values())
+            + self.debt_cost(days)
             + sum(mortgage.service() for mortgage in self.mortgages.values())
             + self.rental_costs[year]
         )
+
+    def debt_cost(self, days):
+        return sum(debt.forecast_monthly_payment(paid, days=days) for debt, paid in self.debts.items())
 
     def apply(self, source, items, on):
         action = source.action
@@ -225,22 +260,29 @@ class _Housing:
                 return paydown
         elif action == "pay_mortgage_at_maturity":
             mortgage = self.mortgages.pop(source.home, None)
-            principal = mortgage.balance if mortgage is not None else 0.0
+            if mortgage is None or mortgage.balance <= 0:
+                return 0.0
+            principal = mortgage.balance
             replacement = items.get(source.replace_with)
+            replaced = 0.0
             if replacement is not None:
                 limit = principal if source.replace_principal is None else source.replace_principal
-                principal -= min(principal, limit, replacement.get_available_credit())
+                replaced = min(principal, limit, replacement.get_available_credit())
+            payoff = round_money(principal - replaced) + source.interest_due
             bridge = items.get(source.bridge)
-            payoff = principal + source.interest_due
-            return max(0.0, payoff - (bridge.get_available_credit() if bridge is not None else 0.0))
+            if bridge is not None and self.can_draw:
+                credit = bridge.get_available_credit() - (replaced if bridge is replacement else 0.0)
+                if credit > 0:
+                    return _BridgedPayoff(payoff, credit, source.cash_floor)
+            return payoff
         elif action == "repay_bridge":
             line = items.get(source.bridge)
             if line is not None:
-                payoff = max(0.0, line.payoff_amount(on) - self.bridge_payments[line])
+                payoff = max(0.0, line.forecast_payoff_amount(on) - self.bridge_payments[line])
                 payment = payoff if source.amount is None else min(payoff, source.amount)
                 self.bridge_payments[line] += payment
                 if payment == payoff:
-                    self.debts.pop(line.allocation_id or id(line), None)
+                    self.debts.pop(line, None)
                 return payment
         return 0.0
 
@@ -263,6 +305,8 @@ class LiquidityForecast:
         self.period_flows = []
         self.projected_through = self.start
         self.projection = None
+        self.has_bridged_payoff = False
+        self.dynamic_housing = False
         self.items = getattr(getattr(person.model, "household", None), "items", {})
         tax = getattr(person.model, "income_tax_policy", None)
         tax = tax if getattr(tax, "owner", None) is person else None
@@ -291,7 +335,7 @@ class LiquidityForecast:
     def _project(self):
         person = self.person
         spending = person.spending
-        housing = _Housing(person, *self.housing)
+        housing = _Housing(person, *self.housing, horizon=self.end - self.start, dynamic=self.dynamic_housing)
         jobs = {
             getattr(job, "spec_id", None) or id(job): _JobPay.current(job) for job in person.jobs if not job.retired
         }
@@ -335,6 +379,7 @@ class LiquidityForecast:
                     if amount:
                         flows.append((day, amount))
                         self.anchors.append((index, day))
+                        self.has_bridged_payoff |= isinstance(amount, _BridgedPayoff)
             if jobs_changed:
                 gross_end, net_end = _wages(stopped | jobs, retires, period)
                 flows.append((31.5, net - net_end))
@@ -342,8 +387,9 @@ class LiquidityForecast:
             contributions = sum(_plan_amounts(self.plans, year, month, gross, contributed)) if self.plans else 0.0
             if contributions > 0:
                 self.anchors.append((index, 32))
-            flows.append((32, base_spending + category_costs[year] + housing.monthly_cost(year) + contributions))
-            flows.sort(key=lambda flow: flow[0])
+            flows.append((32, base_spending + category_costs[year] + housing.monthly_cost(year, month) + contributions))
+            if len(flows) > 1:
+                flows.sort(key=lambda flow: flow[0])
             yield [((index, day), amount) for day, amount in flows]
 
     def reserve(self, earmarks, *, draft_payable_on=None):
@@ -379,8 +425,17 @@ class LiquidityForecast:
                 self.period_flows.extend(next(self.projection))
             self.projected_through = through
             last = max(last, max(self.anchors, default=(self.start, 0)))
-        net = peak = 0.0
         flows = merge(self.period_flows, overlays, key=lambda flow: flow[0]) if overlays else self.period_flows
+        if self.has_bridged_payoff:
+            # Walk back from the final obligation to size the cash needed on each side of a payoff.
+            required = 0.0
+            for _, amount in reversed(list(takewhile(lambda flow: flow[0] <= last, flows))):
+                if isinstance(amount, _BridgedPayoff):
+                    required = amount.required_before(required)
+                else:
+                    required = max(0.0, required + amount)
+            return beyond_window + required
+        net = peak = 0.0
         for key, amount in flows:
             if key > last:
                 break
@@ -403,6 +458,8 @@ class LiquidityForecast:
         for index in range(self.start + 1, self.end + 1):
             year, month = _period(index)
             queued = schedule.events_in_month(year, month)
+            if not queued:
+                continue
             for occurrence in sorted(queued, key=lambda e: (e.stage != "pre_step", e.stage == "post_step", e.day or 1)):
                 source = getattr(occurrence, "spec_source", None)
                 pension = getattr(occurrence.event, "__self__", None)
@@ -432,6 +489,7 @@ class LiquidityForecast:
                     self._outflow(index, 32, source.amount if action == "one_time_expense" else source.amount_annual)
                 elif action in change_actions:
                     self.changes[index].append((day, source))
+                    self.dynamic_housing |= action in _HOUSING_ACTIONS
                     if (
                         action in ("repay_bridge", "pay_mortgage_at_maturity")
                         or action == "renew_mortgage"

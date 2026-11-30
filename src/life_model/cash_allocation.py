@@ -86,16 +86,14 @@ class CashAllocationPolicy:
             raise ValueError("An explicit cash allocation order must list each configured target id once")
 
 
-def _active_earmarks(person: "Person", when: date, reserves: list[CashAllocationReserve]):
-    return [
-        (r.until, r.amount + planned_rrsp_cash_reserve(person, when.year, r.rrsp_fraction))
-        for r in reserves
-        if r.active(when)
-    ]
-
-
 def _dated_reserves(person: "Person", when: date, reserves: list[CashAllocationReserve]) -> float:
-    return sum(amount for _, amount in _active_earmarks(person, when, reserves))
+    return (
+        sum(
+            r.amount + planned_rrsp_cash_reserve(person, when.year, r.rrsp_fraction) for r in reserves if r.active(when)
+        )
+        if reserves
+        else 0.0
+    )
 
 
 def _forecast_earmarks(person, when, reserves):
@@ -242,7 +240,7 @@ class CashAllocationRunner(LifeModelAgent):
         super().__init__(model)
         self.people: list[Person] = []
         self.schedule = schedule
-        self.monthly_bills: dict[Person, tuple[float, float, dict]] = {}
+        self.monthly_bills: dict[Person, tuple[float, float, dict | None]] = {}
         self.forecast_cache_year = None
         self.forecast_cache = {}
         self.pending: list[tuple[Person, CashAllocationPolicy, date, Event]] = []
@@ -269,7 +267,7 @@ class CashAllocationRunner(LifeModelAgent):
             if policy is None or person.is_deceased:
                 continue
             year_end = when.month == 12 and any(t.timing == "year_end" for t in policy.targets or ())
-            bills, _, _ = self.monthly_bills.get(person, (0.0, 0.0, {}))
+            bills, _, _ = self.monthly_bills.get(person, (0.0, 0.0, None))
             buffer = policy.buffer_months * bills
             rrsp = planned_rrsp_cash_reserve(person, when.year, policy.reserve_rrsp_fraction)
             dated = _dated_reserves(person, when, policy.reserves)
@@ -330,10 +328,10 @@ class CashAllocationRunner(LifeModelAgent):
         candidates = _prepare(person, policy, when, base_reserved, timing=timing)
         fundable = any(c.reason is None for c in candidates)
         reserved = base_reserved
-        target_reserves = {c.target.id: base_reserved + c.reserves for c in candidates}
+        target_reserves = None
         draft = None
         if policy.liquidity is not None and fundable:
-            _, housing, debts = self.monthly_bills.get(person, (0.0, 0.0, {}))
+            _, housing, debts = self.monthly_bills.get(person, (0.0, 0.0, None))
             if self.forecast_cache_year != when.year:
                 self.forecast_cache_year = when.year
                 self.forecast_cache.clear()
@@ -414,10 +412,11 @@ class CashAllocationRunner(LifeModelAgent):
                 details.update(marginal_rate=marginal, cash_rate_pct=cash_rate)
 
         for candidate in candidates:
-            available = _available_cash(
-                candidate.balance(person), holdback, target_reserves[candidate.target.id], timing=timing
-            )
             target_id = candidate.target.id
+            target_reserved = (
+                base_reserved + candidate.reserves if target_reserves is None else target_reserves[target_id]
+            )
+            available = _available_cash(candidate.balance(person), holdback, target_reserved, timing=timing)
             amount, reason = _fund(person, candidate, when, available, scores.get(target_id), cash_rate)
             event.details["targets"].append(
                 {

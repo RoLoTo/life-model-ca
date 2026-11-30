@@ -60,9 +60,10 @@ Each person owns collections of assets, liabilities and accounts. Ownership, inc
   already been paid. If the allocator has already fixed a rate for the snapshot's opening year, the
   snapshot carries that rate. For an opening year without history, scale booked recurring salary,
   net rent, interest and public pensions by 12 divided by the number of simulated months so far.
-  Reported salary, interest and public pensions use the calendar month. The simulated portion
-  of each stream uses elapsed projection months. Automatic RRIF minimums use the calendar month because they catch up
-  to that month on a partial-year start. Lump withdrawals, option benefits and deductions,
+  When a statement reports salary, interest, CPP or OAS, annualize that stream's combined
+  reported and simulated amounts by calendar month. Streams without a statement and rental net
+  income use elapsed projection months. Automatic RRIF minimums use the calendar month because
+  they catch up to that month on a partial-year start. Lump withdrawals, option benefits and deductions,
   gains, dividends and other booked tax inputs keep their reported amounts. The fallback outside Ontario is 0%.
   An explicit order overrides rate ranking and the cash cutoff.
 - **Liquidity reserve:** Optional `cash_allocation.liquidity.lookahead_months` forecasts the
@@ -78,7 +79,7 @@ Each person owns collections of assets, liabilities and accounts. Ownership, inc
   fixing the year's marginal rate.
 - **Liquidity forecast inputs:** Use the latest housing costs and scheduled debt payments,
   amortize mortgages from current balances and apply scheduled purchase and renewal terms.
-  Monthly bridge billing carries forward at least a full month's interest estimate. Active
+  Monthly bridge billing uses the actual number of days in each forecast month. Active
   Ontario rent and rental operating costs both follow their annual indexation. Use current
   base and category spending, category year windows, scheduled base changes, and scheduled
   one-time and recurring expenses. Regular jobs use current base pay and the latest booked
@@ -101,9 +102,14 @@ Each person owns collections of assets, liabilities and accounts. Ownership, inc
   base. For cash-sized purchases, estimate maximum financing consistent with the minimum down
   payment. The forecast omits closing cash, implicit mortgage insurance for future purchases,
   future home sales and rental conversions, new credit draws, general escalators, bonuses,
-  Social Security and new non-Canadian pension starts. Mortgage payoff funding uses currently
-  available credit. Bridge payoff quotes use booked balances and accrued-interest terms, subtract
-  earlier projected repayments, and retain the regular payment estimate through a partial repayment.
+  Social Security and new non-Canadian pension starts. Mortgage payoff funding reserves enough
+  for the settlement floor after applying direct replacement and any remaining credit. If later
+  obligations require cash above that floor, the forecast also reserves the entire unreplaced payoff
+  because settlement uses available bank cash before drawing on the bridge. Credit committed to
+  direct replacement is deducted from the remaining capacity of the same bridge. Bridge payoff
+  quotes use booked balances, subtract earlier projected repayments, and retain the regular
+  payment estimate through a partial repayment. Monthly-interest payoff quotes include only the
+  unbilled part of the payoff month.
   Reserve releases use principal or the balance already booked at the forecast date. The forecast
   excludes investment returns, planned sales and investment withdrawals, discretionary dividends,
   and future unassessed tax except for the current Ontario draft anchor. Bank-specific and

@@ -836,7 +836,7 @@ class TestLiquidityReview(unittest.TestCase):
         self.rrsp(raw, amount=10000, month=5)
         details = self.first(raw)
         self.assertAlmostEqual(details["buffer"], 4038.36)
-        self.assertAlmostEqual(details["liquidity_reserve"], 16057.54)
+        self.assertAlmostEqual(details["liquidity_reserve"], 15926.03)
 
     def test_earmark_and_earlier_dated_bill_are_additive(self):
         raw = self.raw(reserves=[{"until": "2026-06-01", "amount": 100000}])
@@ -897,7 +897,7 @@ class TestLiquidityReview(unittest.TestCase):
         draft.assert_not_called()
         self.assertFalse(built.model._cash_allocation_runner.marginal_rates)
 
-    def test_ytd_interest_statement_does_not_scale_booked_interest_as_ytd(self):
+    def test_ytd_salary_statement_does_not_scale_booked_interest_as_ytd(self):
         raw = self.raw()
         raw["meta"]["start"] = "2026-10"
         owner = raw["people"][0]
@@ -906,10 +906,10 @@ class TestLiquidityReview(unittest.TestCase):
         base = self.first(raw)["marginal_rate"]
         raw["events"] = [
             {
-                "id": "interest",
+                "id": "salary",
                 "person": "alex",
                 "action": "ontario_tax_statement",
-                "taxable_interest": 100,
+                "employment": {"salary": 100, "base_cpp": 0, "enhanced_cpp": 0, "ei": 0, "withheld": 0},
                 "at": {"year": 2026, "month": 10, "day": 1},
             }
         ]
@@ -1047,3 +1047,135 @@ class TestLiquidityReview(unittest.TestCase):
         ]
         self.rrsp(raw, amount=10000, month=4)
         self.assertEqual(self.first(raw)["liquidity_reserve"], 12900)
+
+    def test_ytd_interest_combines_the_reported_and_simulated_stream(self):
+        raw = self.raw()
+        raw["meta"]["start"] = "2026-10"
+        owner = raw["people"][0]
+        owner["accounts"][0].update(balance=2_000_000, interest_pct=4)
+        owner["cash_allocation"]["order"] = "after_tax_cost"
+        raw["events"] = [
+            {
+                "id": "opening-interest",
+                "person": "alex",
+                "action": "ontario_tax_statement",
+                "taxable_interest": 60000,
+                "at": {"year": 2026, "month": 10, "day": 1},
+            }
+        ]
+        self.assertAlmostEqual(self.first(raw)["marginal_rate"], 0.2965, delta=0.001)
+
+    def add_monthly_bridge(self, raw, *, limit=200000, principal=200000, rate=6, start_month=1):
+        raw["people"][0]["debts"] = [
+            {
+                "kind": "bridge_line",
+                "id": "bridge",
+                "credit_limit": limit,
+                "rate_pct": rate,
+                "drawn_principal": principal,
+                "interest_mode": "monthly_interest",
+                "accrued_through": f"2026-{start_month:02d}-01" if principal else None,
+            }
+        ]
+
+    def test_forecast_after_february_covers_actual_bridge_bills(self):
+        raw = self.raw()
+        raw["meta"]["start"] = "2026-02"
+        self.add_monthly_bridge(raw, start_month=2)
+        self.rrsp(raw, amount=10000, month=5)
+        built = build(raw)
+        for _ in range(4):
+            built.model.step()
+        self.assertAlmostEqual(allocations(built)[0].details["liquidity_reserve"], 14005.48)
+        self.assertEqual(built.items["rrsp"].balance, 10000)
+
+    def test_bridge_maturity_preserves_cash_for_later_contribution(self):
+        raw = self.raw()
+        raw["people"][0]["accounts"][0]["balance"] = 160000
+        self.add_monthly_bridge(raw, principal=0, rate=0)
+        raw["events"] = [
+            {
+                "action": "pay_mortgage_at_maturity",
+                "person": "alex",
+                "home": "home",
+                "bridge": "bridge",
+                "interest_due": 0,
+                "cash_floor": 10000,
+                "at": {"year": 2026, "month": 2, "day": 1},
+            }
+        ]
+        self.rrsp(raw, month=3)
+        built = build(raw)
+        for _ in range(3):
+            built.model.step()
+        self.assertAlmostEqual(allocations(built)[0].details["liquidity_reserve"], 149000)
+        self.assertEqual(built.items["rrsp"].balance, 30000)
+
+    def test_shared_bridge_credit_is_available_only_once(self):
+        from ..housing.home import MortgagePayoffShortfall
+
+        raw = self.raw()
+        raw["people"][0]["accounts"][0]["balance"] = 200000
+        self.add_monthly_bridge(raw, limit=80000, principal=0, rate=0)
+        raw["events"] = [
+            {
+                "action": "pay_mortgage_at_maturity",
+                "person": "alex",
+                "home": "home",
+                "bridge": "bridge",
+                "replace_with": "bridge",
+                "replace_principal": 60000,
+                "replace_eligible_fraction": 0,
+                "interest_due": 0,
+                "at": {"year": 2026, "month": 2, "day": 1},
+            }
+        ]
+        built = build(raw)
+        built.model.step()
+        self.assertEqual(allocations(built)[0].details["liquidity_reserve"], 39000)
+        built.model.step()
+        self.assertEqual(built.people["alex"].debt, 0)
+        self.assertEqual(built.items["bridge"].drawn_principal, 80000)
+
+        del raw["people"][0]["cash_allocation"]
+        raw["people"][0]["accounts"][0]["balance"] = 1000
+        built = build(raw)
+        built.model.step()
+        with self.assertRaises(MortgagePayoffShortfall):
+            built.model.step()
+        self.assertEqual(built.items["bridge"].drawn_principal, 0)
+
+    def test_monthly_bridge_payoff_counts_only_unbilled_interest(self):
+        raw = self.raw()
+        raw["people"][0]["housing"] = []
+        self.add_monthly_bridge(raw, principal=100000, rate=12)
+        raw["events"] = [
+            {
+                "action": "repay_bridge",
+                "person": "alex",
+                "bridge": "bridge",
+                "at": {"year": 2026, "month": 7, "day": 1},
+            }
+        ]
+        self.assertAlmostEqual(self.first(raw)["liquidity_reserve"], 104931.51)
+        raw["events"][0]["at"]["day"] = 15
+        self.assertAlmostEqual(self.first(raw)["liquidity_reserve"], 105391.78)
+
+    def test_rescheduling_uses_month_buckets_with_liquidity_off(self):
+        raw = self.raw()
+        del raw["people"][0]["cash_allocation"]["liquidity"]
+        built = build(raw)
+        schedule = built.life_events
+        fired = []
+        event = LifeEvent(2026, "Reschedule", fired.append, "rescheduled", month=2)
+        schedule.add(event)
+        snapshot = schedule.events_in_month(2026, 2)
+        event.set_date(3, 1)
+        self.assertEqual(snapshot, (event,))
+        self.assertEqual(schedule.events_in_month(2026, 2), ())
+        for _ in range(2):
+            built.model.step()
+        self.assertEqual(fired, [])
+        built.model.step()
+        self.assertEqual(fired, ["rescheduled"])
+        self.assertNotIn(event, schedule.life_events)
