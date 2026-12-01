@@ -160,3 +160,45 @@ def test_due_payroll_shortfall_keeps_the_corporate_payable_and_personal_cash_sep
     assert not corporation.payables["payroll:december-pay"].paid
     assert corporation.cash == D("980.15")
     assert dollars(corporation.shareholder.usable_bank_balance) == D("13019.85")
+
+
+@pytest.mark.parametrize(
+    "cash, investments, expected_redemptions",
+    [(5000, 1000, ["280.15"]), (1000, 5000, ["3019.85", "1260.30"])],
+)
+def test_payroll_and_remittance_can_redeem_corporate_investments(cash, investments, expected_redemptions):
+    spec = scenario()
+    spec["corporations"][0].update(cash=cash, investments={"balance": investments, "annual_yield_pct": 0})
+    spec["events"] = spec["events"][1:2]
+    spec["people"][0].pop("housing")
+    model = build(spec)
+    model.run()
+    corp = model.household.items["consulting"]
+
+    assert corp.payables["payroll:december-pay"].paid
+    assert dollars(corp.shareholder.usable_bank_balance) == D("13719.85")
+    assert corp.cash == 0
+    assert corp.investments.value == D("719.85")
+    entries = [
+        entry
+        for entry in model.ledger.entries
+        if entry.cause.startswith("Corporate investment transfer fund payroll:")
+    ]
+    assert [dollars(entry.amount) for entry in entries] == list(map(D, expected_redemptions))
+
+
+def test_insufficient_combined_funds_cannot_partially_redeem_for_payroll_remittance():
+    spec = scenario()
+    spec["corporations"][0].update(cash=5000, investments={"balance": 100, "annual_yield_pct": 0})
+    spec["events"] = spec["events"][1:2]
+    spec["people"][0].pop("housing")
+    model = build(spec)
+    model.step()
+    corp = model.household.items["consulting"]
+    with pytest.raises(CorporateCashShortfall) as failure:
+        model.step()
+
+    assert failure.value.amount == D("180.15")
+    assert not corp.payables["payroll:december-pay"].paid
+    assert corp.cash == D("980.15")
+    assert corp.investments.balance == D(100)

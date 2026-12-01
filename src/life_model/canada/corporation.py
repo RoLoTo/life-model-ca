@@ -310,15 +310,15 @@ class Corporation(LifeModelAgent):
         key = f"payroll:{reference}" if reference is not None else f"payroll:{recipient.unique_id}:{payday.isoformat()}"
         if key in self.payables:
             raise ValueError(f"Duplicate salary: {key}")
-        self._require_cash(pay.net, payday, key)
         policy = getattr(self.model, "income_tax_policy", None)
         if getattr(policy, "record_payroll", None) is not None:
             policy.validate_payroll(recipient, payday, key, pay=pay)
+        self._redeem_for(pay.net, payday, f"fund {key}")
         self.bank.withdraw(float(pay.net))
         recipient.receive_cash(
             float(pay.net), from_account=self.bank, kind=FlowKind.WAGE, cause=f"Net salary on {payday.isoformat()}"
         )
-        self.accrue(key, pay.remittance, remittance_due)
+        self.accrue(key, pay.remittance, remittance_due, redeem_investments=True)
         if getattr(policy, "record_payroll", None) is not None:
             policy.record_payroll(pay, payday, key)
         return key
