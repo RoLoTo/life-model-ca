@@ -437,15 +437,15 @@ def _sheet_types() -> tuple:
     """The agent classes the balance sheet reads (imported once: they import this module)."""
     global _SHEET_TYPES
     if _SHEET_TYPES is None:
-        from .base_classes import FinancialAccount, Loan
-        from .debt.credit_card import RevolvingDebt
+        from .asset import Asset
+        from .base_classes import FinancialAccount
+        from .debt.liability import Liability
         from .estate.trust import Trust, TrustType
-        from .housing.home import Home
         from .insurance.annuity import Annuity
         from .insurance.life_insurance import LifeInsurance
         from .people.person import Person
 
-        _SHEET_TYPES = (Person, FinancialAccount, Loan, RevolvingDebt, Home, Annuity, Trust, TrustType, LifeInsurance)
+        _SHEET_TYPES = (Person, FinancialAccount, Liability, Asset, Annuity, Trust, TrustType, LifeInsurance)
     return _SHEET_TYPES
 
 
@@ -459,7 +459,7 @@ def balance_sheet_lines(agent: Any) -> list[tuple[str, float, Any]]:
     Excluded: donor-advised funds and irrevocable trusts (given away: not the household's), unvested
     stock, pensions and Social Security (income streams, not balances).
     """
-    Person, FinancialAccount, Loan, RevolvingDebt, Home, Annuity, Trust, TrustType, LifeInsurance = _sheet_types()
+    Person, FinancialAccount, Liability, Asset, Annuity, Trust, TrustType, LifeInsurance = _sheet_types()
 
     from .canada.corporation import Corporation
 
@@ -480,10 +480,10 @@ def balance_sheet_lines(agent: Any) -> list[tuple[str, float, Any]]:
         if not agent.IN_NET_WORTH:
             return []
         return [(account_label(agent), agent.balance, agent.person)]
-    if isinstance(agent, (Loan, RevolvingDebt)):
-        return [(account_label(agent), -agent.principal, agent.person)]
-    if isinstance(agent, Home):
-        return [(account_label(agent), 0.0 if agent.sold else agent.home_value, agent.person)]
+    if isinstance(agent, Liability):
+        return [(account_label(agent), -agent.balance, agent.person)]
+    if isinstance(agent, Asset):
+        return [(account_label(agent), agent.value, agent.person)]
     if isinstance(agent, Annuity):
         value = agent.balance + agent.annuitized_reserve if agent.is_active else 0.0
         return [(account_label(agent), value, agent.person)]

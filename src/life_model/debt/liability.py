@@ -15,6 +15,7 @@ from ..ledger import FlowKind
 from ..model import LifeModelAgent, compound_interest
 
 if TYPE_CHECKING:
+    from ..asset import Asset
     from ..people.person import Person
 
 
@@ -99,3 +100,33 @@ class Liability(LifeModelAgent, ABC):
     def payoff_amount(self, when: date) -> float:
         """Quote the amount needed to clear the debt on the given date."""
         return self.balance
+
+    @property
+    def secured_by(self) -> "Asset | None":
+        """Collateral that must be cleared when the asset is sold."""
+        return None
+
+    @property
+    def _sale_payoff_label(self) -> str:
+        return self.name
+
+    def pay_off_from_sale(self, when: date, *, kind: FlowKind, cause: str) -> float:
+        """Clear the liability from collateral proceeds without optional prepayment limits."""
+        collateral = self.secured_by
+        if collateral is None:
+            raise ValueError("A sale payoff requires collateral")
+        payoff = self.payoff_amount(when)
+        self._clear_after_sale()
+        self.model.ledger.post(
+            payoff,
+            kind,
+            from_account=collateral,
+            to_account=self,
+            cause=f"{cause}: {self._sale_payoff_label} payoff",
+            agent=self.person,
+        )
+        return payoff
+
+    def _clear_after_sale(self) -> None:
+        """Close the balance and any credit facility when collateral is sold."""
+        raise NotImplementedError

@@ -636,17 +636,17 @@ class DatedBridgeLine(HomeEquityLine):
 
     def payoff_amount(self, when: date) -> float:
         """Quote the payoff through `when`, including interest already booked through a later date."""
-        return self.sale_payoff_amount(max(when, self.accrued_through or when))
+        through = max(when, self.accrued_through or when)
+        return float(self.drawn_principal + self.capitalized_interest + _cents(self._interest_at(through)))
 
-    def sale_payoff_amount(self, when: date) -> float:
-        return float(self.drawn_principal + self.capitalized_interest + _cents(self._interest_at(when)))
-
-    def pay_off_from_sale(self, cause: str, *, when: date | None = None) -> float:
-        sale_date = when if when is not None else date(self.model.year, self.model.month, 1)
+    def pay_off_from_sale(self, when: date, *, kind: FlowKind, cause: str) -> float:
+        sale_date = max(when, self.accrued_through or when)
         self._accrue(sale_date)
         _, _, deductible_interest_owed = self._deductible_interest_on_payment()
         if deductible_interest_owed > 0:
             self._record_rental_interest(sale_date, deductible_interest_owed)
-        paid = super().pay_off_from_sale(cause, when=sale_date)
+        return super().pay_off_from_sale(sale_date, kind=kind, cause=cause)
+
+    def _clear_after_sale(self) -> None:
+        super()._clear_after_sale()
         self._clear()
-        return paid

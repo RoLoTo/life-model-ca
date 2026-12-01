@@ -354,9 +354,16 @@ class Person(LifeModelAgent):
         return self.model.registries.bank_accounts.get_items(self)
 
     @property
+    def assets(self):
+        """All assets the person still owns."""
+        return self.model.registries.assets.get_items(self)
+
+    @property
     def homes(self):
-        """Get all homes for this person from the registry"""
-        return self.model.registries.homes.get_items(self)
+        """Owned assets that service residential housing costs."""
+        from ..housing.home import Home
+
+        return [asset for asset in self.assets if isinstance(asset, Home)]
 
     @property
     def apartments(self):
@@ -530,9 +537,7 @@ class Person(LifeModelAgent):
         Used for net-worth / debt statistics so registered debts are visible (not just the
         unpaid-bills ``debt`` carryover).
         """
-        total = sum(d.principal for d in self.all_debts)
-        total += sum(home.mortgage.principal for home in self.homes if home.mortgage is not None)
-        return total
+        return sum(debt.balance for debt in self.liabilities)
 
     @property
     def charitable_deductions(self) -> float:

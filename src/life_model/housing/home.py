@@ -11,6 +11,7 @@ from datetime import date
 from decimal import ROUND_CEILING, ROUND_DOWN, ROUND_HALF_UP, Decimal
 from typing import TYPE_CHECKING, ClassVar, Literal
 
+from ..asset import Asset
 from ..base_classes import LOAN_RENAMES, Loan
 from ..canada import funding
 from ..debt.terms import MortgageRateCompounding, mortgage_rate_on_monthly_basis, scheduled_balance
@@ -54,7 +55,7 @@ class MortgageRenewalState:
     rental_eligible_principal: float | None = None
 
 
-class Home(LifeModelAgent):
+class Home(Asset):
     """A home: paid for monthly (a twelfth of the year's property tax, insurance, upkeep, HOA and PMI,
     plus one mortgage payment) with the household's bills, appreciated once a year at year end
     (property tax is assessed on the value through the year)."""
@@ -126,8 +127,7 @@ class Home(LifeModelAgent):
                 closing_costs=round_money(_closing_costs(owner.model, purchase_price, closing_cost_percent)),
                 current_value=current_value,
             )
-        super().__init__(person.model)
-        self.person = person
+        super().__init__(person)
         self.name = name
         self.purchase_price = purchase_price
         self._value_yearly_increase_override = value_growth_pct
@@ -144,7 +144,6 @@ class Home(LifeModelAgent):
         # cumulative cost of improvements made while owned.
         self.cost_basis: float = self.purchase_price if cost_basis is None else float(cost_basis)
         self.total_improvements: float = 0.0
-        self.sold: bool = False
         self.ontario_rental = None
         self.pmi = pmi
         self.pmi_monthly = pmi_monthly
@@ -171,9 +170,6 @@ class Home(LifeModelAgent):
             self.mortgage.home = self
             self.mortgage._attach(person)
 
-        # Register with the model registry
-        self.model.registries.homes.register(person, self)
-
         if purchase:
             self.buy()
         else:
@@ -181,6 +177,10 @@ class Home(LifeModelAgent):
             self.model.ledger.post_opening(self, self.home_value)
             if self.mortgage is not None:
                 self.model.ledger.post_opening(self.mortgage, self.mortgage.principal, liability=True)
+
+    @property
+    def value(self) -> float:
+        return 0.0 if self.sold else self.home_value
 
     @property
     def value_yearly_increase(self) -> float:
@@ -383,9 +383,6 @@ class Home(LifeModelAgent):
             final_month = (unit, month_housing, month_interest, month_lines)
 
         selling_costs = sale_price * (selling_cost_percent / 100) + selling_cost_fixed
-        mortgage_payoff = self.mortgage.principal if self.mortgage is not None else 0.0
-        helocs = [line for line in self.person.home_equity_lines if line.home is self]
-        heloc_payoff = sum(line.sale_payoff_amount(sale_date) for line in helocs)
 
         cost_basis = self.cost_basis + self.total_improvements
         gain = sale_price - selling_costs - cost_basis
@@ -402,42 +399,8 @@ class Home(LifeModelAgent):
             # so the excess above the exclusion is always a long-term gain.
             self.person.income.add(IncomeType.LONG_TERM_CAPITAL_GAIN, taxable_gain, source="home_sale")
 
-        net_proceeds = sale_price - selling_costs - mortgage_payoff - heloc_payoff
-        ledger = self.model.ledger
         cause = f"sale of {self.name}"
-        for line in helocs:
-            line.pay_off_from_sale(cause, when=sale_date)
-        # The home's value leaves the balance sheet: selling costs are spent, the mortgage is paid
-        # off from the price, and the rest arrives as cash.
-        ledger.post(
-            selling_costs, FlowKind.HOUSING, from_account=self, sink="selling costs", cause=cause, agent=self.person
-        )
-        if self.mortgage is not None:
-            ledger.post(
-                mortgage_payoff,
-                FlowKind.HOUSING,
-                from_account=self,
-                to_account=self.mortgage,
-                cause=f"{cause}: mortgage payoff",
-                agent=self.person,
-            )
-            self.mortgage.principal = 0.0
-            self.model.registries.mortgages.unregister(self.person, self.mortgage)
-        if net_proceeds > 0:
-            self.person.receive_cash(net_proceeds, source=cause, kind=FlowKind.SALE, from_account=self, cause=cause)
-        elif net_proceeds < 0:
-            # Underwater: the sale price doesn't cover the payoff and selling costs. The owner brings
-            # the difference to closing (through the household waterfall; whatever can't be raised
-            # becomes debt) instead of the lender writing it off.
-            from ..people.tax_unit import TaxUnit
-
-            shortfall = -net_proceeds
-            unpaid = TaxUnit.for_member(self.person).pay_bills(
-                shortfall, kind=FlowKind.HOUSING, to_account=self, cause=f"{cause}: underwater payoff"
-            )
-            self.person.add_debt(
-                unpaid, to_account=self, cause=f"{cause}: underwater payoff", defer_until_next_month=True
-            )
+        net_proceeds = self._settle_sale(sale_price, selling_costs, sale_date, kind=FlowKind.HOUSING, cause=cause)
 
         if final_month is not None:
             unit, month_housing, month_interest, month_lines = final_month
@@ -448,8 +411,7 @@ class Home(LifeModelAgent):
         for line in list(self.person.home_equity_lines):
             if isinstance(line, DatedBridgeLine) and line.rental_home is self and line.home is not self:
                 line.end_rental_use(sale_date)
-        self.sold = True
-        self.model.registries.homes.unregister(self.person, self)
+        self._remove_after_sale()
         self.model.event_log.add(
             Event(
                 EventKind.HOME_SOLD,
@@ -1425,6 +1387,19 @@ class Mortgage(Loan):
 
     def collect_stats(self):
         self.stat_mortgage_principal = 0.0 if self.person.is_deceased else self.principal
+
+    @property
+    def secured_by(self) -> Home | None:
+        return getattr(self, "home", None)
+
+    @property
+    def _sale_payoff_label(self) -> str:
+        return "mortgage"
+
+    def _clear_after_sale(self) -> None:
+        self.principal = 0.0
+        self.rental_eligible_principal = 0.0
+        self.model.registries.mortgages.unregister(self.person, self)
 
     def _attach(self, person: Person) -> None:
         """Bind this mortgage to its owner and register it as a model agent."""

@@ -81,7 +81,7 @@ class HomeEquityLine(RevolvingDebt):
         self.grandfathered_cap = 0.0
 
     @property
-    def secured_by(self) -> "Home":
+    def secured_by(self) -> "Home | None":
         """The home securing the line."""
         return self.home
 
@@ -152,26 +152,10 @@ class HomeEquityLine(RevolvingDebt):
         share = self.improvement_balance / self.balance if self.balance > 0 else 0.0
         return average * min(1.0, share), 0.0
 
-    def sale_payoff_amount(self, when: "date") -> float:
-        """Amount deducted from proceeds when the collateral is sold."""
-        return self.balance
-
-    def pay_off_from_sale(self, cause: str, *, when: "date | None" = None) -> float:
-        """Repay the whole balance out of the home's sale price (called by :meth:`Home.sell`)."""
-        payoff = self.balance
-        if payoff > 0:
-            self.model.ledger.post(
-                payoff,
-                FlowKind.HOUSING,
-                from_account=self.home,
-                to_account=self,
-                cause=f"{cause}: {self.name} payoff",
-                agent=self.person,
-            )
+    def _clear_after_sale(self) -> None:
         self.balance = 0.0
         self.improvement_balance = 0.0
         self.credit_limit = 0.0
-        return payoff
 
     def _repr_html_(self):
         desc = "<ul>"

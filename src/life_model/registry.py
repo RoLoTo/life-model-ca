@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from .account.pension import Pension  # noqa: F401
     from .account.roth_IRA import RothIRA  # noqa: F401
     from .account.traditional_IRA import TraditionalIRA  # noqa: F401
+    from .asset import Asset  # noqa: F401
     from .charity.daf import DonorAdvisedFund  # noqa: F401
     from .charity.donation import Donation  # noqa: F401
     from .debt.car_loan import CarLoan  # noqa: F401
@@ -31,7 +32,7 @@ if TYPE_CHECKING:
     from .healthcare.medical_costs import MedicalCosts  # noqa: F401
     from .healthcare.medicare import Medicare  # noqa: F401
     from .housing.apartment import Apartment  # noqa: F401
-    from .housing.home import Home, Mortgage  # noqa: F401
+    from .housing.home import Mortgage  # noqa: F401
     from .insurance.annuity import Annuity  # noqa: F401
     from .insurance.general_insurance import Insurance  # noqa: F401
     from .insurance.life_insurance import LifeInsurance  # noqa: F401
@@ -120,8 +121,8 @@ class JobRegistry(PersonRegistry["Job"]):
     """Registry for managing Job relationships"""
 
 
-class HomeRegistry(PersonRegistry["Home"]):
-    """Registry for managing Home relationships"""
+class AssetRegistry(PersonRegistry["Asset"]):
+    """Registry for managing owned assets"""
 
 
 class ApartmentRegistry(PersonRegistry["Apartment"]):
@@ -217,7 +218,7 @@ class ModelRegistries:
         self.tfsas = PersonRegistry()
         self.job_401k_accounts = Job401kRegistry()
         self.jobs = JobRegistry()
-        self.homes = HomeRegistry()
+        self.assets = AssetRegistry()
         self.apartments = ApartmentRegistry()
         self.life_insurance_policies = LifeInsuranceRegistry()
         self.general_insurance_policies = GeneralInsuranceRegistry()
@@ -287,7 +288,7 @@ class ModelRegistries:
             self.tfsas,
             self.job_401k_accounts,
             self.jobs,
-            self.homes,
+            self.assets,
             self.apartments,
             self.life_insurance_policies,
             self.general_insurance_policies,

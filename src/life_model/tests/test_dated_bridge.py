@@ -346,7 +346,7 @@ class TestDatedBridge(unittest.TestCase):
         line = built.items["line"]
         capitalized_before_sale = line.capitalized_interest
         self.assertGreater(capitalized_before_sale, 0)
-        expected_payoff = line.sale_payoff_amount(date(2026, 3, 15))
+        expected_payoff = line.payoff_amount(date(2026, 3, 15))
         self.assertGreater(expected_payoff, 53500 + float(capitalized_before_sale))
         built.model.step()
         self.assertEqual((line.balance, line.capitalized_interest, line.credit_limit), (0, 0, 0))

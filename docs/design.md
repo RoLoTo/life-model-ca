@@ -19,7 +19,12 @@ These principles exist because one-off types have repeatedly dropped out of the 
 
 ### `Asset`
 
-An asset has a value, a growth or depreciation rule, and the liabilities secured on it. `sell()` pays off those liabilities out of the proceeds, applies the asset's tax treatment, and banks the net amount. Banked proceeds then go to the cash allocator like any other surplus. An asset with no sale is held to the horizon and counted at its value there. `Home` will be the first implementation; vehicles and other properties will use the same path.
+`Person.assets` holds owned instances of `Asset`. Each exposes its current value and finds secured
+liabilities through their collateral links. The balance sheet reads every asset's value. On sale, the
+subclass applies its tax treatment and uses the base sale settlement to cover closing costs, clear
+secured debts at their payoff amounts and bank the net proceeds. The owner funds an underwater
+closing through the household waterfall. Banked proceeds go to the cash allocator. `Home` implements
+the interface, including its own valuation and growth, and a home held at the horizon retains its value.
 
 ### `Liability`
 
@@ -133,11 +138,9 @@ Each person owns collections of assets, liabilities and accounts. Ownership, inc
 The code doesn't follow these principles yet in the following ways. Remove an entry when it's fixed.
 
 - Mortgages are serviced through `Home` and are left out of `Person.all_debts`.
-- `Person.liabilities` omits unpaid bills carried in `person.debt` and accrued `TaxDue`. `outstanding_debt_balance` still reads mortgages through `self.homes`.
+- `Person.liabilities` omits unpaid bills carried in `person.debt` and accrued `TaxDue`.
 - Month-end `prepay_surplus` events still target `Mortgage` and `DatedBridgeLine` separately.
-- `HomeEquityLine` and `DatedBridgeLine` each implement `sale_payoff_amount`, and `Home.sell` reads `mortgage.principal` directly. The `Asset` sale path should use `payoff_amount` for all secured liabilities.
 - `deductible_share` duplicates eligibility rules from the tax code.
-- There's no `Asset` base. `Home` holds a single mortgage. Collateral is linked separately on `HomeEquityLine.secured_by` and on the bridge's `home` and `rental_home`.
 - `CarLoan` has no vehicle asset behind it.
 - `SavingsPolicy` still sweeps into one target within a year window. It and the month-end surplus prepayment events remain available alongside `CashAllocationPolicy`.
 - `OntarioRetirementPolicy` supports one taxpayer.

@@ -190,3 +190,35 @@ class TestPMI(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAssetSale(unittest.TestCase):
+    def test_sale_closes_all_secured_liabilities_without_touching_other_debt(self):
+        from datetime import date
+
+        from ..checks import assert_conservation
+        from ..debt.heloc import HomeEquityLine
+        from ..ledger import household_balance_sheet
+
+        model = LifeModel(start_year=2026, end_year=2026, checks="strict")
+        owner = _person(model, bank_balance=1000)
+        mortgage = Mortgage(original_amount=100000, start_year=2026, term_years=30, rate_pct=0)
+        home = Home(owner, "Sold", 400000, 0, 300000, mortgage, _expenses(model), pmi=False)
+        other = Home(owner, "Kept", 100000, 0, 100000, None, _expenses(model), pmi=False)
+        first = HomeEquityLine(owner, home=home, credit_limit=50000, rate_pct=0, balance=10000)
+        second = HomeEquityLine(owner, home=home, credit_limit=50000, rate_pct=0, balance=20000)
+        unrelated = HomeEquityLine(owner, home=other, credit_limit=50000, rate_pct=0, balance=40000)
+
+        self.assertEqual(owner.assets, [home, other])
+        self.assertCountEqual(home.secured_liabilities, [mortgage, first, second])
+        self.assertEqual(home.sell(selling_cost_percent=5, when=date(2026, 1, 1)), 250000)
+        self.assertEqual(owner.assets, [other])
+        self.assertEqual(home.value, 0)
+        self.assertEqual(owner.bank_account_balance, 251000)
+        self.assertEqual(owner.outstanding_debt_balance, 40000)
+        self.assertEqual(unrelated.balance, 40000)
+        self.assertEqual((first.balance, second.balance, mortgage.balance), (0, 0, 0))
+        self.assertEqual((first.get_available_credit(), second.get_available_credit()), (0, 0))
+        self.assertEqual(household_balance_sheet(model).net_worth, 311000)
+        model.step()
+        assert_conservation(model, monthly=True)

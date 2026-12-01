@@ -119,7 +119,7 @@ def require_bridge_repayment(line: "DatedBridgeLine", when: date, event: "RepayB
     """Check that a full or partial dated bridge repayment can preserve the cash floor."""
     if not line.drawn_principal:
         return
-    payoff = Decimal(str(line.sale_payoff_amount(when)))
+    payoff = Decimal(str(line.payoff_amount(when)))
     target = payoff if event.amount is None else min(payoff, Decimal(str(event.amount)))
     cash = Decimal(str(snap_money(line.person.usable_bank_balance))).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
     gap = target + Decimal(str(event.cash_floor)) - cash
