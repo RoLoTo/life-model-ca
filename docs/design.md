@@ -81,7 +81,8 @@ Each person owns collections of assets, liabilities and accounts. Ownership, inc
   deadline. The existing earmarks remain a minimum even when scheduled income reduces the
   forecast. Add the cash floor, bill buffer and tax holdback to the larger amount. Apply the
   same calculation with a target's extra earmarks. Check fundability after the forecast before
-  fixing the year's marginal rate.
+  fixing the year's marginal rate. A full liability payoff refreshes the forecast for later targets
+  in the same phase. The phase retains its original tax holdback.
 - **Liquidity forecast inputs:** Use the latest housing costs and scheduled debt payments,
   amortize mortgages from current balances and apply scheduled purchase and renewal terms.
   Monthly bridge billing uses the actual number of days in each forecast month. Active

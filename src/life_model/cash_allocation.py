@@ -366,22 +366,26 @@ class CashAllocationRunner(LifeModelAgent):
         fundable = any(c.reason is None for c in candidates)
         reserved = base_reserved
         target_reserves = None
-        draft = None
+        draft = payable_anchor = forecast = None
         if policy.liquidity is not None and fundable:
             _, housing, debts = self.monthly_bills.get(person, (0.0, 0.0, None))
             if self.forecast_cache_year != when.year:
                 self.forecast_cache_year = when.year
                 self.forecast_cache.clear()
-            forecast = LiquidityForecast(
-                person,
-                self.schedule,
-                when,
-                policy.liquidity.lookahead_months,
-                housing,
-                debts,
-                holds_ontario_tax=policy.reserve_ontario_tax,
-                cache=self.forecast_cache,
-            )
+
+            def make_forecast():
+                return LiquidityForecast(
+                    person,
+                    self.schedule,
+                    when,
+                    policy.liquidity.lookahead_months,
+                    housing,
+                    debts,
+                    holds_ontario_tax=policy.reserve_ontario_tax,
+                    cache=self.forecast_cache,
+                )
+
+            forecast = make_forecast()
             earmarks = list(_forecast_earmarks(person, when, policy.reserves))
             if details["rrsp_reserve"]:
                 earmarks.append(Earmark(date(when.year, 12, 31), details["rrsp_reserve"], when.year))
@@ -422,7 +426,8 @@ class CashAllocationRunner(LifeModelAgent):
                 if when.year not in tax.returns and forecast.in_window(due):
                     draft = tax.allocation_draft_return()
                     if draft.balance > 0:
-                        reserved, target_reserves = reserve_for_targets(due)
+                        payable_anchor = due
+                        reserved, target_reserves = reserve_for_targets(payable_anchor)
                         fundable = any(has_surplus(c, target_reserves) for c in candidates)
         if policy.liquidity is not None:
             key = "liquidity_reserve" if timing == "month_end" else f"{timing}_liquidity_reserve"
@@ -454,7 +459,8 @@ class CashAllocationRunner(LifeModelAgent):
             if details["tax_holdback_phase"] == timing:
                 details.update(marginal_rate=marginal, cash_rate_pct=cash_rate)
 
-        for candidate in candidates:
+        phase_paid = 0.0
+        for index, candidate in enumerate(candidates):
             target_id = candidate.target.id
             target_reserved = (
                 base_reserved + candidate.reserves if target_reserves is None else target_reserves[target_id]
@@ -471,6 +477,23 @@ class CashAllocationRunner(LifeModelAgent):
                 }
             )
             event.amount = snap_money(event.amount + amount)
+            phase_paid = snap_money(phase_paid + amount)
+            if (
+                forecast is not None
+                and amount > 0
+                and isinstance(candidate.item, Liability)
+                and candidate.item.balance <= 0
+                and index + 1 < len(candidates)
+            ):
+                forecast = make_forecast()
+                reserved, target_reserves = reserve_for_targets(payable_anchor)
+                details[key] = reserved - base_reserved
+                surplus_key = "surplus" if timing == "month_end" else f"{timing}_surplus"
+                details[surplus_key] = phase_paid + _available_cash(
+                    person.usable_bank_balance, holdback, reserved, timing=timing
+                )
+                if timing == "month_end":
+                    details["reserved_cash"] = reserved
 
     def on_year_end(self) -> None:
         for person, policy, when, event in self.pending:

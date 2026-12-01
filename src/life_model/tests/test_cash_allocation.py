@@ -820,6 +820,24 @@ class TestLiquidityReview(unittest.TestCase):
         built.model.step()
         return allocations(built)[0].details
 
+    def test_investment_reuses_liquidity_released_by_a_mortgage_payoff(self):
+        raw = self.raw()
+        person = raw["people"][0]
+        person["housing"][0]["mortgage"].pop("prepayment_privilege")
+        person["accounts"][0]["balance"] = 200000
+        person["cash_allocation"].update(order=["home", "invest"], targets=[{"id": "home"}, {"id": "invest"}])
+        self.rrsp(raw, month=5)
+        built = build(raw)
+        built.model.checks = "strict"
+        built.model.step()
+
+        (allocation,) = allocations(built)
+        self.assertEqual(built.items["home"].mortgage.principal, 0)
+        self.assertEqual(built.items["bank"].balance, 30000)
+        self.assertEqual(allocation.details["liquidity_reserve"], 30000)
+        self.assertEqual(allocation.amount, allocation.details["surplus"])
+        assert_conservation(built.model, monthly=True)
+
     def test_bridge_payment_in_buffer_and_forecast(self):
         raw = self.raw(buffer_months=2)
         raw["people"][0]["debts"] = [
