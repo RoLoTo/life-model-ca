@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from ..base_classes import Investment
+from ..cash_funding import FundingQuote
 from ..deprecated_names import deprecated_arguments
 from ..ledger import FlowKind
 from ..people.person import Person
@@ -384,6 +385,14 @@ class BrokerageAccount(Investment):
             raise ValueError("Depositing a named security requires positive units")
         self.balance += amount
         self.lots.append(self._lot(amount, cost_basis, acquired_year, acquired_month, security=security, units=units))
+
+    def funding_quotes(self, when, rates):
+        if self.balance <= 0:
+            return ()
+        gain_share = max(0.0, 1 - self.cost_basis / self.balance)
+        tax = gain_share * rates.capital_gain
+        growth = self.expected_growth_rate * (1 - rates.capital_gain)
+        return (FundingQuote("brokerage", self.balance, growth + 100 * tax / max(0.01, 1 - tax)),)
 
     def withdraw(self, amount: float, *, lot_order: str = "fifo", security: str | None = None) -> float:
         """Sell ``amount`` of the account (or of one ``security``), posting the realized gain.

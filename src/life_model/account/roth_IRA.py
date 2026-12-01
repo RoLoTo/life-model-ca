@@ -6,6 +6,7 @@
 from dataclasses import dataclass
 
 from ..base_classes import TaxAdvantagedAccount, TaxTreatment
+from ..cash_funding import FundingQuote
 from ..deprecated_names import deprecated_arguments
 from ..limits import federal_retirement_age
 from ..people.person import Person
@@ -121,6 +122,14 @@ class RothIRA(TaxAdvantagedAccount):
 
     def _qualified(self) -> bool:
         return self.person.age_years_fractional >= federal_retirement_age(self.model.config)
+
+    def funding_quotes(self, when, rates):
+        source = (
+            "roth_basis"
+            if self.owner.age_years_fractional < federal_retirement_age(self.model.config)
+            else "roth_earnings"
+        )
+        return (FundingQuote(source, self.tax_free_withdrawable(), self.expected_growth_rate),)
 
     def withdraw(self, amount: float) -> float:
         """Withdraw in the Roth ordering: contributions, then conversions (oldest first), then earnings.

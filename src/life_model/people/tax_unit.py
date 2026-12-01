@@ -859,6 +859,41 @@ class TaxUnit:
         spare = math.fsum(self._source_balance(member, source) for member in members) - floor
         return 0.0 if spare < 0.005 else spare
 
+    def funding_quotes(self, on, rates):
+        """Cash and price for each reachable tier of the current withdrawal order."""
+        from ..cash_funding import CashFundingSource
+
+        members = self.living_members
+        sources = self.withdrawal_order[1:]
+        by_source = {source: [] for source in sources}
+        for position in self.members[0].model.agents:
+            if not isinstance(position, CashFundingSource):
+                continue
+            owner = position.funding_owner
+            if owner not in members and getattr(position, "joint_owner", None) not in members:
+                continue
+            for quote in position.funding_quotes(on, rates):
+                if quote.source in by_source and quote.balance > 0:
+                    by_source[quote.source].append((owner, quote))
+        for source in sources:
+            quotes = sorted(by_source[source], key=lambda item: item[1].cost_pct)
+            house_cap = self._available_for(source)
+            remaining = float("inf") if house_cap is None else house_cap
+            member_caps = {
+                owner: max(0.0, sum(q.balance for m, q in quotes if m is owner) - floor)
+                for owner in members
+                if (floor := owner.withdrawal_floors.get(source, 0.0))
+            }
+            for owner, quote in quotes:
+                cap = member_caps.get(owner, float("inf"))
+                gross = min(quote.balance, remaining, cap)
+                if gross <= 0:
+                    continue
+                remaining -= gross
+                if owner in member_caps:
+                    member_caps[owner] -= gross
+                yield gross * quote.cash_fraction, quote.cost_pct
+
     def _raise_cash(
         self,
         source: str,

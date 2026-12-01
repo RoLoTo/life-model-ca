@@ -820,6 +820,23 @@ class TestLiquidityReview(unittest.TestCase):
         built.model.step()
         return allocations(built)[0].details
 
+    def test_replacement_quotes_protect_future_ordinary_bills(self):
+        raw = ontario(inputs(order=["home"], targets=[{"id": "home"}], cash_floor=85000,
+                             liquidity={"lookahead_months": 3}))
+        person = raw["people"][0]
+        person["spending"] = {"amount_annual": 48000, "growth_pct": 0}
+        person["housing"][0]["mortgage"]["rate_pct"] = 5
+        person["accounts"] = [account for account in person["accounts"] if account["id"] != "reserve"]
+        unpriced = self.first(raw)
+        person["cash_allocation"]["liquidity"]["price_replacement_cash"] = True
+        priced = self.first(raw)
+        self.assertGreater(unpriced["targets"][0]["amount"], 0)
+        self.assertLess(priced["targets"][0]["amount"], unpriced["targets"][0]["amount"])
+
+        person["accounts"].append({"kind": "tfsa", "id": "low-cost", "balance": 25000, "growth_pct": 0})
+        affordable = self.first(raw)
+        self.assertEqual(affordable["targets"][0]["amount"], unpriced["targets"][0]["amount"])
+
     def test_investment_reuses_liquidity_released_by_a_mortgage_payoff(self):
         raw = self.raw()
         person = raw["people"][0]

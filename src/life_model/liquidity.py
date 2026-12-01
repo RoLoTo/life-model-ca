@@ -4,6 +4,7 @@ from calendar import monthrange
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal
 from heapq import merge
 from itertools import takewhile
 from typing import NamedTuple
@@ -24,6 +25,7 @@ class CashAllocationLiquidity:
     """Protect cash needed through dated bills in the next lookahead_months months."""
 
     lookahead_months: int
+    price_replacement_cash: bool = False
 
     def __post_init__(self):
         if type(self.lookahead_months) is not int or self.lookahead_months < 1:
@@ -392,7 +394,7 @@ class LiquidityForecast:
                 flows.sort(key=lambda flow: flow[0])
             yield [((index, day), amount) for day, amount in flows]
 
-    def reserve(self, earmarks, *, draft_payable_on=None):
+    def reserve(self, earmarks, *, draft_payable_on=None, through_window=False):
         """Peak net outflow through the last bill, including cash used at each earmark deadline."""
         overlays = []
         beyond_window = 0.0
@@ -417,6 +419,8 @@ class LiquidityForecast:
             due = draft_payable_on
             provisional.append((month_index(due.year, due.month), due.day))
         last = max((*self.anchors, *provisional), default=(self.start, 0))
+        if through_window:
+            last = (self.end, 32)
         through = self.end if self.plans else max(last[0], *self.dynamic_deadlines, self.start)
         if self.projected_through < through:
             if self.projection is None:
@@ -442,6 +446,44 @@ class LiquidityForecast:
             net += amount
             peak = max(peak, net)
         return beyond_window + peak
+
+    def affordable_replacement_cash(self, score, marginal, schedule):
+        """Cash available through consecutive affordable withdrawal tiers."""
+        from .cash_funding import FundingRates
+        from .people.tax_unit import TaxUnit
+
+        person = self.person
+        unit = TaxUnit.for_member(person)
+        tax = getattr(person.model, "income_tax_policy", None)
+        rates = FundingRates(ordinary=marginal, planned_ordinary=marginal, capital_gain=marginal / 2)
+        if getattr(tax, "owner", None) is person:
+            for year in range(self.when.year, _period(self.end)[0] + 1):
+                ordinary = total = Decimal(0)
+                first = self.when.month + 1 if year == self.when.year else 1
+                for month in range(first, 13):
+                    for occurrence in schedule.events_in_month(year, month):
+                        source = getattr(occurrence, "spec_source", None)
+                        if source is None or getattr(source, "person", None) != getattr(person, "spec_id", None):
+                            continue
+                        if source.action == "withdraw_registered":
+                            ordinary = max(ordinary, source.taxable_income_target or 0)
+                        elif source.action == "corporate_pay_dividend":
+                            corp = self.items[source.corporation]
+                            on = date(year, month, occurrence.day or 1)
+                            if corp.dividend_capacity(on, redeem_investments=source.redeem_investments) > 0:
+                                total = max(total, source.taxable_income_target or 0)
+                quote = tax.forecast_funding_rates(year, ordinary, total, marginal)
+                if year == self.when.year or quote.ordinary - quote.planned_ordinary > rates.ordinary - rates.planned_ordinary:
+                    rates = quote
+
+        available = 0.0
+        for capacity, cost in unit.funding_quotes(self.when, rates):
+            # Scores and costs are percentages. Compare at one basis point without
+            # rounding each side independently or mistaking a tie for a saving.
+            if score - cost < 0.01 - 1e-10:
+                break
+            available += capacity
+        return available
 
     def _schedule_flows(self, schedule, tax, cache):
         payrolls = {}

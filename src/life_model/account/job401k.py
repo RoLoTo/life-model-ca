@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, ClassVar
 
 from ..base_classes import RetirementAccount
+from ..cash_funding import FundingQuote
 from ..deprecated_names import deprecated_arguments
 from ..ledger import FlowKind
 from ..limits import required_rmd_for_year
@@ -309,6 +310,37 @@ class Job401kAccount(RetirementAccount):
         # For 401k, deposits go to pretax by default
         self.pretax_balance += amount
         return True
+
+    def funding_quotes(self, when, rates):
+        growth = self.expected_growth_rate
+        penalty = self.owner.early_withdrawal_penalty(1.0)
+        after_tax = self.after_tax_earnings_fraction
+        roth = (
+            (1 - self.roth_basis / self.roth_balance)
+            if penalty and self.roth_basis is not None and self.roth_balance
+            else 0
+        )
+        return (
+            FundingQuote("pretax", self.pretax_balance, rates.deferred_cost(growth, penalty=penalty)),
+            FundingQuote(
+                "pretax",
+                self.after_tax_balance,
+                rates.deferred_cost(
+                    growth,
+                    taxable_fraction=after_tax,
+                    penalty=penalty * after_tax,
+                ),
+            ),
+            FundingQuote(
+                "roth_earnings",
+                self.roth_balance,
+                rates.deferred_cost(
+                    growth,
+                    taxable_fraction=roth,
+                    penalty=penalty * roth,
+                ),
+            ),
+        )
 
     def withdraw(self, amount: float) -> float:
         """Withdraw amount from account. Returns actual amount withdrawn"""

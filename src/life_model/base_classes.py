@@ -7,6 +7,7 @@ from datetime import date
 from enum import Enum
 from typing import TYPE_CHECKING, ClassVar, Optional
 
+from .cash_funding import CashFundingSource
 from .debt.liability import Liability
 from .deprecated_names import deprecated_arguments
 from .economy import annual_to_monthly
@@ -26,7 +27,7 @@ class TaxTreatment(Enum):
     HSA = "hsa"  # HSA: deduct on contribute; tax-free for medical, taxed + penalty otherwise.
 
 
-class FinancialAccount(LifeModelAgent, ABC):
+class FinancialAccount(LifeModelAgent, CashFundingSource, ABC):
     """Abstract base class for all financial accounts with balances.
 
     Provides uniform balance storage, deposit/withdraw validation, and balance-history tracking so

@@ -466,7 +466,24 @@ class CashAllocationRunner(LifeModelAgent):
                 base_reserved + candidate.reserves if target_reserves is None else target_reserves[target_id]
             )
             available = _available_cash(candidate.balance(person), holdback, target_reserved, timing=timing)
-            amount, reason = _fund(person, candidate, when, available, scores.get(target_id), cash_rate)
+            score = scores.get(target_id)
+            replacement_limited = False
+            if (forecast is not None and policy.liquidity.price_replacement_cash
+                and isinstance(candidate.item, Liability) and candidate.reason is None
+                and available >= 0.01 and (score is None or score >= cash_rate)):
+                rate = score if score is not None else _score(candidate.target, candidate.item, marginal)
+                economic_reserve = floor + forecast.reserve(
+                    earmarks + target_earmarks.get(target_id, []),
+                    draft_payable_on=payable_anchor,
+                    through_window=True,
+                ) - forecast.affordable_replacement_cash(rate, marginal, self.schedule)
+                limited = _available_cash(candidate.balance(person), holdback,
+                                          max(target_reserved, economic_reserve), timing=timing)
+                replacement_limited = limited < available
+                available = limited
+            amount, reason = _fund(person, candidate, when, available, score, cash_rate)
+            if replacement_limited and reason == "no_surplus":
+                reason = "replacement_cost"
             event.details["targets"].append(
                 {
                     "id": target_id,

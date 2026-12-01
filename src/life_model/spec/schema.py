@@ -3192,6 +3192,9 @@ class CashAllocationLiquidity(SpecModel):
     lookahead_months: Annotated[int, Field(ge=1, strict=True)] = spec_field(
         description="Number of future calendar months to check, excluding the current month.", unit="months"
     )
+    price_replacement_cash: bool = spec_field(
+        False, description="Protect cash for ordinary bills when replacing it costs more than prepaying the liability saves."
+    )
 
 
 class CashAllocationPolicy(SpecModel):
