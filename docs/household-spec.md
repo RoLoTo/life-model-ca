@@ -1316,6 +1316,7 @@ Reserve projected cash shortfalls through dated bills and earmarks.
 | Field | Type | Unit | Default | Maps to | Description |
 |---|---|---|---|---|---|
 | `lookahead_months` | integer | months | **required** |  | Number of future calendar months to check, excluding the current month. |
+| `price_replacement_cash` | boolean |  | `False` |  | Protect cash for ordinary bills when replacing it costs more than prepaying the liability saves. |
 
 ## RothConversion
 
