@@ -245,35 +245,8 @@ class ModelRegistries:
 
     def clear_all(self, owner: "Person") -> None:
         """Clear all registries for a specific owner"""
-        self.bank_accounts.clear(owner)
-        self.brokerage_accounts.clear(owner)
-        self.hsa_accounts.clear(owner)
-        self.roth_iras.clear(owner)
-        self.traditional_iras.clear(owner)
-        self.canadian_deferred.clear(owner)
-        self.tfsas.clear(owner)
-        self.job_401k_accounts.clear(owner)
-        self.jobs.clear(owner)
-        self.homes.clear(owner)
-        self.apartments.clear(owner)
-        self.life_insurance_policies.clear(owner)
-        self.general_insurance_policies.clear(owner)
-        self.annuities.clear(owner)
-        self.plan_529s.clear(owner)
-        self.donations.clear(owner)
-        self.donor_advised_funds.clear(owner)
-        self.car_loans.clear(owner)
-        self.credit_cards.clear(owner)
-        self.student_loans.clear(owner)
-        self.mortgages.clear(owner)
-        self.home_equity_lines.clear(owner)
-        self.medical_costs.clear(owner)
-        self.medicare.clear(owner)
-        self.long_term_care.clear(owner)
-        self.children.clear(owner)
-        self.qualifying_relatives.clear(owner)
-        self.pensions.clear(owner)
-        self.fixed_income.clear(owner)
+        for registry in self.iter_registries():
+            registry.clear(owner)
         self.trusts.clear(owner)
 
     def iter_registries(self) -> list[Registry]:
