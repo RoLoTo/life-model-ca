@@ -162,6 +162,17 @@ class FixedIncomeHolding(FinancialAccount):
     # --- helpers ---
 
     @property
+    def expected_return_pct(self) -> float:
+        """The configured annual return used to compare cash allocation targets."""
+        if self.kind == "bond_fund":
+            return (
+                self.model.economy.expected_rate("bond_return")
+                if self._growth_override is None
+                else self._growth_override
+            )
+        return self.rate_pct
+
+    @property
     def months_held(self) -> int:
         return month_index(self.model.year, self.model.month) - month_index(*self.purchased)
 

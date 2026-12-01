@@ -63,8 +63,12 @@ class TestSavingsSweepControls(unittest.TestCase):
         built.model.step_year()
         self.assertEqual((built.items["source"].balance, built.items["target"].balance), (10000, 20000))
         restored_spec = spec_from_model(built.model)
-        plan = restored_spec.people[0].savings_policy
-        self.assertEqual((plan.source_bank, plan.start_year, plan.end_year), ("source", 2027, 2027))
+        self.assertIsNone(restored_spec.people[0].savings_policy)
+        target = restored_spec.people[0].cash_allocation.targets[0]
+        self.assertEqual(
+            (target.source_bank, target.start.isoformat(), target.end.isoformat()),
+            ("source", "2027-01-01", "2027-12-31"),
+        )
         restored = build_household(restored_spec, config=fixture_config(), collect="month")
         for run in (built, restored):
             run.model.step_year()
@@ -72,7 +76,7 @@ class TestSavingsSweepControls(unittest.TestCase):
             run.model.step_year()
             self.assertEqual((run.items["source"].balance, run.items["target"].balance), (11000, 25000))
             self.assertEqual((run.items["other-cash"].balance, run.items["reserve"].balance), (12000, 40000))
-            (entry,) = [row for row in run.model.ledger.to_records() if row["cause"] == "savings sweep"]
+            (entry,) = [row for row in run.model.ledger.to_records() if row["cause"] == "cash allocation"]
             self.assertEqual((entry["year"], entry["month"], entry["amount"]), (2027, 12, 5000))
             self.assertEqual(entry["from_account"], account_label(run.items["source"]))
             self.assertEqual(entry["to_account"], account_label(run.items["target"]))
@@ -84,7 +88,7 @@ class TestSavingsSweepControls(unittest.TestCase):
         built = self.build(inputs)
         built.model.run()
         self.assertEqual((built.items["source"].balance, built.items["target"].balance), (10000, 20000))
-        self.assertFalse([row for row in built.model.ledger.to_records() if row["cause"] == "savings sweep"])
+        self.assertFalse([row for row in built.model.ledger.to_records() if row["cause"] == "cash allocation"])
         assert_conservation(built.model, monthly=True)
 
     def test_ira_uses_the_transfer_year_and_preserves_contribution_room(self):
@@ -106,7 +110,7 @@ class TestSavingsSweepControls(unittest.TestCase):
         self.assertEqual(built.model.tax_returns[2027].adjustments["ira_deduction"], room)
         built.model.step_year()
         self.assertEqual(built.items["ira"].balance, room)
-        (entry,) = [row for row in built.model.ledger.to_records() if row["cause"] == "savings sweep"]
+        (entry,) = [row for row in built.model.ledger.to_records() if row["cause"] == "cash allocation"]
         self.assertEqual((entry["year"], entry["month"], entry["amount"]), (2027, 1, room))
         self.assertEqual(entry["from_account"], account_label(built.items["source"]))
         assert_conservation(built.model, monthly=True)
@@ -131,30 +135,3 @@ class TestSavingsSweepControls(unittest.TestCase):
                 inputs["people"][0]["savings_policy"]["source_bank"] = source
                 findings = validate_spec(spec_of(inputs), config=fixture_config())
                 self.assertTrue(any(f.level == "error" and f.path.endswith(".source_bank") for f in findings))
-
-
-class TestSavingsPolicySourceBank(unittest.TestCase):
-    def test_assignment_requires_a_spendable_bank_the_person_owns(self):
-        from ..account.bank import BankAccount
-        from ..account.brokerage import BrokerageAccount
-        from ..model import LifeModel
-        from ..people.family import Family
-        from ..people.person import Person, Spending
-        from ..policies import SavingsPolicy
-
-        model = LifeModel(start_year=2026, end_year=2026, config=fixture_config())
-        family = Family(model)
-        alex = Person(family, "Alex", 40, 65, Spending(model, base_annual=0))
-        sam = Person(family, "Sam", 40, 65, Spending(model, base_annual=0))
-        alex.get_married(sam)
-        own = BankAccount(alex, balance=1000, interest_pct=0)
-        reserve = BankAccount(alex, balance=1000, interest_pct=0, reserve=True)
-        spouses = BankAccount(sam, balance=1000, interest_pct=0)
-        brokerage, other_brokerage = BrokerageAccount(alex), BrokerageAccount(alex)
-        cases = ((reserve, "reserve"), (spouses, "Alex does not own"), (other_brokerage, "bank account"))
-        for source, pattern in cases:
-            with self.subTest(source=source), self.assertRaisesRegex(ValueError, pattern):
-                alex.savings_policy = SavingsPolicy(cash_floor=0, sweep_to=brokerage, source_bank=source)
-            self.assertIsNone(alex.savings_policy)
-        alex.savings_policy = SavingsPolicy(cash_floor=0, sweep_to=brokerage, source_bank=own)
-        self.assertIs(alex.savings_policy.source_bank, own)

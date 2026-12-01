@@ -133,7 +133,12 @@ HOUSEHOLD = {
                 {"kind": "hsa", "id": "hsa", "balance": 12000, "basis": 9000},
             ],
             "contribution_plans": [{"account": "roth", "max_out": True}],
-            "savings_policy": {"cash_floor": 40000, "sweep_to": "taxable"},
+            "cash_allocation": {
+                "cash_floor": 40000,
+                "order": ["taxable"],
+                "reserve_unpaid_tax": False,
+                "targets": [{"id": "taxable", "timing": "year_end"}],
+            },
             "roth_conversion": {"fill_bracket_pct": 12, "until_age": 73},
         }
     ],

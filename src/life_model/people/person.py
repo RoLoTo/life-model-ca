@@ -223,7 +223,6 @@ class Person(LifeModelAgent):
         self._elective_deferrals_ytd = 0.0
         # Standing savings policies (see life_model.policies).
         self._contribution_plans: list = []
-        self._savings_policy = None
         self._cash_allocation = None
         self._roth_conversion_policy = None
         #: Roth conversions made this year (reset at year end).
@@ -289,33 +288,6 @@ class Person(LifeModelAgent):
         return tuple(plans) if payer is job else ()
 
     @property
-    def savings_policy(self):
-        """The surplus sweep (:class:`~life_model.policies.SavingsPolicy`), or None (cash is held)."""
-        return self._savings_policy
-
-    @savings_policy.setter
-    def savings_policy(self, policy) -> None:
-        from ..policies import PolicyRunner
-
-        if policy is not None and self.cash_allocation is not None:
-            raise ValueError("Use either cash_allocation or savings_policy for a person")
-        if policy is not None and policy.sweep_to is not None and policy.sweep_to.person is not self:
-            raise ValueError(f"{self.name} does not own the sweep account")
-        source = None if policy is None else policy.source_bank
-        if source is not None:
-            from ..account.bank import BankAccount
-
-            if not isinstance(source, BankAccount):
-                raise ValueError("A savings sweep's source must be a bank account")
-            if source.person is not self:
-                raise ValueError(f"{self.name} does not own the sweep's source bank")
-            if source.reserve:
-                raise ValueError("A savings sweep's source cannot be a reserve account")
-        self._savings_policy = policy
-        if policy is not None:
-            PolicyRunner.for_model(self.model).watch(self)
-
-    @property
     def cash_allocation(self):
         """The person's standing month-end cash allocation policy, if configured."""
         return self._cash_allocation
@@ -324,8 +296,6 @@ class Person(LifeModelAgent):
     def cash_allocation(self, policy) -> None:
         from ..cash_allocation import CashAllocationRunner
 
-        if policy is not None and self.savings_policy is not None:
-            raise ValueError("Use either cash_allocation or savings_policy for a person")
         self._cash_allocation = policy
         if policy is not None:
             CashAllocationRunner.for_model(self.model).watch(self)

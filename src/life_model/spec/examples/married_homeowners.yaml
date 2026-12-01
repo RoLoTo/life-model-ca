@@ -12,7 +12,7 @@ meta:
   default_state: DEFAULT
   # Kept on purpose to keep the example small (a real household should model these instead):
   # no retiree health insurance before Medicare or Medicare premiums after 65, and surplus cash
-  # left in the banks (no savings_policy sweep).
+  # left in the banks (no cash_allocation sweep).
   accepted_warnings:
   - cash_not_invested
   - no_health_coverage

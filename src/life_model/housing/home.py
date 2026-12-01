@@ -1084,48 +1084,6 @@ class Mortgage(Loan):
     def _record_prepayment(self, paid: float, payer: Person) -> None:
         payer.stat_housing_costs = snap_money(payer.stat_housing_costs + paid)
 
-    def prepay_surplus(
-        self, when: date, *, cash_fraction: float = 1.0, cash_floor: float = 0.0, tax_holdback: float | None = None
-    ) -> float:
-        """Pay a fraction of cash above the tax holdback and cash floor after the month's bills."""
-        from ..policies import month_end_surplus_cash
-
-        if (when.year, when.month) != (self.model.year, self.model.month) or self.model.current_stage != "post_step":
-            raise ValueError("A surplus prepayment must execute after bills in its scheduled month")
-        if when.day != monthrange(when.year, when.month)[1]:
-            raise ValueError("A surplus prepayment must be dated on the last day of the month")
-        if not 0 <= cash_fraction <= 1:
-            raise ValueError("The prepayment cash fraction must be between zero and one")
-        if not math.isfinite(cash_floor) or cash_floor < 0:
-            raise ValueError("The prepayment cash floor must be finite and non-negative")
-        if self.principal <= 0:
-            return 0.0
-
-        person = self.person
-        surplus = month_end_surplus_cash(
-            person, cash_floor=cash_floor, cash_fraction=cash_fraction, tax_holdback=tax_holdback
-        )
-        privilege = self.prepayment_privilege
-        limit = privilege.remaining(when) if privilege is not None else None
-        paid = self.prepay(surplus.requested, when)
-        event = Event(
-            EventKind.MORTGAGE_PREPAYMENT,
-            person=person,
-            account=self,
-            amount=paid,
-            cause="month-end surplus",
-            date=when.isoformat(),
-            cash_before=surplus.cash_before,
-            cash_floor=cash_floor,
-            tax_holdback=surplus.tax_holdback,
-            cash_fraction=cash_fraction,
-            requested=float(surplus.requested),
-        )
-        if limit is not None:
-            event.details["limit_remaining"] = float(limit)
-        self.model.event_log.add(event)
-        return paid
-
     # --- the year's qualified residence interest (IRS Pub. 936) ---
 
     def service_month(self) -> float:

@@ -112,6 +112,21 @@ class TestMortgagePrepayment(unittest.TestCase):
             self.assertEqual(run.items["bank"].balance, 3125)
             assert_conservation(run.model, monthly=True)
 
+    def test_fixed_payment_uses_only_spendable_bank_cash(self):
+        inputs = prepayment_inputs()
+        event = inputs["events"][1]
+        for field in ("cash_fraction", "cash_floor"):
+            event.pop(field)
+        event["amount"] = "10500.00"
+        built = build_household(spec_of(inputs), config=fixture_config(), collect="month")
+        built.model.step()
+        (payment,) = built.model.event_log.of_kind(EventKind.MORTGAGE_PREPAYMENT)
+        self.assertEqual(payment.amount, 9500)
+        self.assertEqual(payment.details["requested"], 10500)
+        self.assertEqual(built.items["home"].mortgage.principal, 1500)
+        self.assertEqual(built.items["reserve"].balance, 20000)
+        assert_conservation(built.model, monthly=True)
+
     def test_floor_and_outstanding_principal_bound_the_payment(self):
         for wanted_floor, opening_cash, expected in (
             (10000, 5000, 0),

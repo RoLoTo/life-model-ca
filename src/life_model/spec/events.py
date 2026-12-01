@@ -43,7 +43,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, cast
 
 from ..lifeevents import LifeEvent
-from ..model import Event
+from ..model import Event, EventKind
 from . import schema as s
 
 if TYPE_CHECKING:
@@ -1361,19 +1361,25 @@ def _pay_mortgage_at_maturity(builder: "_Builder", event: s.MortgageMaturityEven
     )
 
 
-def _prepayment_reserves(
-    builder: "_Builder", owner, when: date, event: s.MortgagePrepaymentEvent | s.BridgePrepaymentEvent
-) -> tuple[float, float | None]:
-    """Return the cash floor including the RRSP reserve, and the Ontario tax holdback override."""
+def _legacy_surplus_prepayment(builder, liability, when, event):
+    """Read an archived surplus event and size its payment against the original reserves."""
+    from ..policies import month_end_surplus_cash, planned_rrsp_cash_reserve
+    from ..tax.ontario_policy import cash_reserve_for_owner
+
+    owner = liability.person
     tax_holdback = None
     if builder.spec.meta.ontario_retirement_tax is not None:
-        from ..tax.ontario_policy import cash_reserve_for_owner
-
         tax_holdback = float(cash_reserve_for_owner(owner)) if event.reserve_ontario_tax else 0.0
-    from ..policies import planned_rrsp_cash_reserve
-
-    cash_floor = event.cash_floor + planned_rrsp_cash_reserve(owner, when.year, event.reserve_rrsp_fraction)
-    return cash_floor, tax_holdback
+    floor = event.cash_floor + planned_rrsp_cash_reserve(owner, when.year, event.reserve_rrsp_fraction)
+    surplus = month_end_surplus_cash(
+        owner, cash_floor=floor, cash_fraction=event.cash_fraction, tax_holdback=tax_holdback
+    )
+    return surplus.requested, {
+        "cash_before": surplus.cash_before,
+        "cash_floor": floor,
+        "cash_fraction": event.cash_fraction,
+        "tax_holdback": surplus.tax_holdback,
+    }
 
 
 def _prepay_mortgage(builder: "_Builder", person, event: s.MortgagePrepaymentEvent) -> None:
@@ -1399,9 +1405,25 @@ def _prepay_mortgage(builder: "_Builder", person, event: s.MortgagePrepaymentEve
     if home.person is not person and not person.is_deceased:
         raise ValueError("A mortgage prepayment needs an existing mortgage on the borrower's home")
     when = scheduled_date(event)
-    cash_floor, tax_holdback = _prepayment_reserves(builder, home.person, when, event)
-    home.mortgage.prepay_surplus(
-        when, cash_fraction=event.cash_fraction, cash_floor=cash_floor, tax_holdback=tax_holdback
+    mortgage = home.mortgage
+    requested, details = (
+        (event.amount, {}) if event.amount is not None else _legacy_surplus_prepayment(builder, mortgage, when, event)
+    )
+    privilege = mortgage.prepayment_privilege
+    if privilege is not None:
+        details["limit_remaining"] = float(privilege.remaining(when))
+    model = builder.model
+    model.event_log.add(
+        Event(
+            EventKind.MORTGAGE_PREPAYMENT,
+            person=home.person,
+            account=mortgage,
+            amount=mortgage.prepay(requested, when),
+            cause="dated prepayment" if event.amount else "month-end surplus",
+            date=when.isoformat(),
+            requested=float(requested),
+            **details,
+        )
     )
 
 
@@ -1447,8 +1469,24 @@ def _prepay_bridge(builder: "_Builder", person, event: s.BridgePrepaymentEvent) 
         return
     assert event.at.year is not None and event.at.month is not None and event.at.day is not None
     when = date(event.at.year, event.at.month, event.at.day)
-    cash_floor, tax_holdback = _prepayment_reserves(builder, person, when, event)
-    line.prepay_surplus(when, cash_fraction=event.cash_fraction, cash_floor=cash_floor, tax_holdback=tax_holdback)
+    requested, details = _legacy_surplus_prepayment(builder, line, when, event)
+    principal_before = line.drawn_principal
+    paid = line.prepay(requested, when)
+    principal_paid = principal_before - line.drawn_principal
+    builder.model.event_log.add(
+        Event(
+            EventKind.BRIDGE_PREPAYMENT,
+            person=person,
+            account=line,
+            amount=paid,
+            cause="month-end surplus",
+            date=when.isoformat(),
+            principal_paid=float(principal_paid),
+            interest_paid=float(Decimal(str(paid)) - principal_paid),
+            requested=float(requested),
+            **details,
+        )
+    )
 
 
 def _disability(person) -> None:

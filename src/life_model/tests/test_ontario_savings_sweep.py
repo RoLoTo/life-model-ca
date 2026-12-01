@@ -39,7 +39,7 @@ def test_savings_destination_balance_cannot_fund_a_sweep_or_the_checking_floor()
     assert (accounts["checking"].balance, accounts["savings"].balance) == (10000, 20000)
     model.run()
     assert (accounts["checking"].balance, accounts["savings"].balance) == (5000, 25000)
-    entries = [r for r in model.ledger.to_records() if r["cause"] == "savings sweep"]
+    entries = [r for r in model.ledger.to_records() if r["cause"] == "cash allocation"]
     assert [(r["year"], r["month"], r["amount"]) for r in entries] == [(2027, 12, 5000)]
     assert_conservation(model, monthly=True)
 
@@ -74,8 +74,8 @@ def test_sweep_protects_ontario_tax_and_only_the_savings_interest_is_income():
     assert dollars(destination.balance) == invested
     assert model.income_tax_policy.returns[2026].tax.income == 30000
     checkpoint = spec_from_model(model)
-    assert checkpoint.people[0].savings_policy.reserve_ontario_tax
-    assert checkpoint.people[0].savings_policy.end_year == 2026
+    assert checkpoint.people[0].cash_allocation.reserve_ontario_tax
+    assert checkpoint.people[0].cash_allocation.targets[0].end.isoformat() == "2026-12-31"
     reopened = build(checkpoint)
     for current in (model, reopened):
         current.run()

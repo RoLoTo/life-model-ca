@@ -57,12 +57,9 @@ Schedule `renew_mortgage` with the borrower's `person`, the `home` id, and an ef
 remaining amortization. Set `amortization_months` to change the payment count or
 `rate_compounding: semiannual` to use a semiannual quote. Renewal adds no fees or cash-out.
 
-A `savings_policy` can name one spendable opening bank account with `source_bank`. The
-`cash_floor` then applies to that account alone. If you omit `source_bank`, the floor applies
-across spendable bank accounts. The destination must also be an opening account. Optional
-`start_year` and `end_year` bound the actual transfer year, inclusively. Taxable destinations
-receive the sweep at year end. Tax-advantaged accounts and 529s receive it at the start of the
-transfer year, up to that year's contribution room.
+A `cash_allocation` target can use `timing: year_end` for a taxable sweep after settlement or
+`timing: year_start` to contribute within fresh annual room. Set `source_bank` to apply the cash
+floor against one spendable opening bank. Use `start` and `end` dates to bound the transfer.
 
 Schedule `pay_mortgage_at_maturity` with the borrower's `person`, `home` id and an explicit
 `at: {year, month, day}`. It pays the live principal and the lender's quoted `interest_due` before the
@@ -81,15 +78,11 @@ can stay acquisition debt up to the balance it replaced
 rule to a bridge that pays off a mortgage, so the mortgage-interest deduction can be understated in
 that case.
 
-Schedule `prepay_mortgage` on the last calendar day of a month to apply spendable cash
-to principal after scheduled bills. Each month it uses the same tax holdback as bank-funded
-contributions, reserving cash for this year's accrued unpaid tax and any balance owed from last
-year. Set `cash_floor` to keep additional cash and `cash_fraction` to pay a share of the remaining
-surplus (for example, `0.5` for half). Scheduled payments continue at the contracted amount.
-
-In December, prepayment runs first, then annual taxes settle, then the taxable `savings_policy`
-sweep runs. The sweep applies its own `cash_floor`, and can leave less cash than the prepayment's
-floor. Tax-advantaged sweeps run at the start of the following year.
+Schedule a fixed mortgage prepayment with `prepay_mortgage`, a requested `amount` and the last
+calendar day of a month. It uses bank cash after bills and respects the lender's cap. For recurring
+surplus prepayment, add the mortgaged home's id as a target in `cash_allocation`. The allocator
+holds back taxes and other reserves before paying any target. Regular mortgage payments continue
+on the contracted schedule.
 
 For a contractual annual cap, set the mortgage's `prepayment_privilege` with the first eligible
 `anniversary` and `annual_limit_pct`. The cap resets on that anniversary each year. Set
@@ -120,12 +113,6 @@ With the Ontario return policy, mortgage maturity and bridge repayment report an
 funding plan if settled cash and any approved bridge draw cannot cover the payment and cash floor.
 Funding validation happens before the payment posts.
 
-A `savings_policy` can name one spendable opening bank account with `source_bank`. The
-`cash_floor` then applies to that account alone. If you omit `source_bank`, the floor applies
-across spendable bank accounts. The destination must also be an opening account. Optional
-`start_year` and `end_year` bound the actual transfer year, inclusively. Taxable destinations
-receive the sweep at year end. Tax-advantaged accounts and 529s receive it at the start of the
-transfer year, up to that year's contribution room.
 To set cash aside for a later date, such as a deposit held for a closing, schedule `reserve_cash`
 with the funding `bank` (an account the person owns), the `amount` and a `release_on` date in a
 later month, at an explicit `at: {year, month, day}`. Cash already earmarked on the statement date
@@ -175,7 +162,7 @@ part of the starting state: it does not appear in the run's event list.)
 The defaults that most often change a long-run answer, and that the validator warns about: a
 child's configured cost bands added on top of spending, no health coverage between an early
 retirement and Medicare (and no Medicare premiums), surplus cash left in a low-yield bank without a
-`savings_policy`, and an SSA estimate without its earnings record. Fix each one, or keep it on purpose
+`cash_allocation`, and an SSA estimate without its earnings record. Fix each one, or keep it on purpose
 by listing its code in `meta.accepted_warnings` (it then stops failing `--checks strict`) and report it
 as an assumption.
 

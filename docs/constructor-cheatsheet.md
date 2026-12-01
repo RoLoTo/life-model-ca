@@ -32,7 +32,7 @@ copy, because agents step in `STEP_PRIORITY`, then construction, order.
 | `SocialSecurity(pia_override_monthly=)` | used as is | An SSA statement's estimate assumes work at the latest earnings until full retirement age. Alone, the override ignores an earlier retirement (the spec validator warns); with the statement's `earnings_history` it is scaled for the years not worked. |
 | healthcare | off | No medical costs, Medicare premiums or long-term care unless `MedicalCosts` / `Medicare` / `LongTermCare` agents (spec: `healthcare`) are built. Payroll health premiums stop with the job, so an early retiree has no coverage cost before Medicare unless a `health` policy is given (the spec validator warns). |
 | `Child(cost_annual=None, college_cost_annual=None)` | childcare $12,000/yr (ages 0-5), school age $8,000/yr (ages 6-17), college $28,000/yr (ages 18-21) | Every child costs the configured bands (start-year dollars, inflation-grown) **on top of** the person's spending, which excludes modeled child costs (the spec validator warns per child). Set `cost_override_annual: 0` when the budget already includes the child, `college_cost_annual` for college (0: none). |
-| `Person.savings_policy` | None (no sweep) | Surplus income stays in the bank at the bank's yield for the whole run: over decades it piles up as low-yield cash. `SavingsPolicy(cash_floor=, sweep_to=)` (spec: `savings_policy`) invests cash above a floor every year (the spec validator warns on a long run without one). |
+| `Person.cash_allocation` | None (no sweep) | Surplus income stays in the bank at the bank's yield for the whole run: over decades it piles up as low-yield cash. `CashAllocationPolicy` directs cash above a floor to its targets (the spec validator warns on a long run without one). |
 | `HealthSavingsAccount(employer_contribution_annual=None)` | `accounts.hsa.default_employer_contribution` = 0 | Paid at each year start while the owner works, on top of any payroll `hsa_employer_annual`. Enter employer HSA money in one place: `PayrollDeductions(hsa_employer_annual=)` (the spec validator rejects both). |
 | `ContributionPlan(end=None)` | never ends | A plan contributes until changed or removed. The spec builder ends a 529 plan for a child the month before the child's college months (set `end` to keep contributing); `end` / `until_age` / a `stop_contribution` event end others. |
 | `Job401kAccount(bonus_is_plan_pay=False)` | False | Plan pay is base salary: neither the deferral percentages nor the match apply to the bonus. Many plans define compensation to include bonuses; set it from the plan's definition. |
@@ -97,8 +97,8 @@ Each spec entry, the core class the builder constructs, the fields you must give
 | Dependent | `Dependent` | `name` | `relationship='parent'`, `gross_income_annual=0.0`, `support_annual=0.0`, `lives_with=False` |
 | SelfEmployment | `Job (kind='self_employed')` | `business` | `expenses_annual=0.0`, `growth_pct=0.0`, `sep_ira_contrib_pct=0.0`, `sstb=False` |
 | ContributionPlan | `ContributionPlan` | `account` | `max_out=False`, `source='bank'`, `months=12` |
-| SavingsPolicy | `SavingsPolicy` | `cash_floor`, `sweep_to` | `reserve_ontario_tax=False` |
-| CashAllocationPolicy | `CashAllocationPolicy` | — | `order='after_tax_cost'`, `cash_floor=0.0`, `buffer_months=0.0`, `reserve_ontario_tax=False`, `reserve_rrsp_fraction=Decimal('0')` |
+| LegacySavingsSweep | `CashAllocationPolicy` | `cash_floor`, `sweep_to` | `reserve_ontario_tax=False` |
+| CashAllocationPolicy | `CashAllocationPolicy` | — | `order='after_tax_cost'`, `cash_floor=0.0`, `buffer_months=0.0`, `reserve_ontario_tax=False`, `reserve_unpaid_tax=True`, `reserve_rrsp_fraction=Decimal('0')` |
 | RothConversion | `RothConversionPolicy` | — | — |
 | CorporationSpec | `Corporation` | `id`, `name`, `shareholder`, `cash` | `fiscal_year_end_month=12`, `investment_interest_ytd=Decimal('0')`, `nerdtoh=Decimal('0')`, `dividends_paid_ytd=Decimal('0')`, `calendar_dividends_paid_ytd=Decimal('0')`, `charitable_gifts_ytd=Decimal('0')`, `operating_profit_ytd=Decimal('0')` |
 | CorporateInterestAccountSpec | `CorporateInterestAccount` | `balance`, `annual_yield_pct` | — |
@@ -144,7 +144,7 @@ The owner argument links the object to its owner (a `Person`, a `Job`, or the `m
 | `SocialSecurity` (life_model.insurance.social_security) | `owner` | `owner` | `claim_age=None`, `earnings_history=None`, `*pia_override_monthly=None`, `*fra_from_birth_year=False`, `*spousal_benefit=False`, `*earnings_test=False` |
 | `Donation` (life_model.charity.donation) | `person` | `person`, `charity_name`, `annual_amount` | `donation_type=DonationType.CASH`, `tax_deductible=True`, `frequency_years=1`, `start_year=None`, `end_year=None` |
 | `ContributionPlan` (life_model.policies) |  | `account` | `*amount_annual=None`, `*pct_of_pay=None`, `*source='bank'`, `*months=12`, `*bucket=None`, `*start=None`, `*end=None` |
-| `SavingsPolicy` (life_model.policies) |  | `*cash_floor` | `*sweep_to=None`, `*source_bank=None`, `*start_year=None`, `*end_year=None`, `*reserve_ontario_tax=False` |
+| `CashAllocationPolicy` (life_model.cash_allocation) |  | — | `*order='after_tax_cost'`, `*targets=None`, `*cash_floor=0.0`, `*buffer_months=0.0`, `*liquidity=None`, `*reserve_ontario_tax=False`, `*reserve_unpaid_tax=True`, `*reserve_rrsp_fraction=Decimal('0')`, `*reserves=<factory>` |
 | `RothConversionPolicy` (life_model.policies) |  | — | `*fill_bracket_pct=None`, `*amount_annual=None`, `*source=None`, `*target=None`, `*until_age=None` |
 | `Child` (life_model.dependents.child) | `person` | `person`, `name`, `birth_year` | `*care_expenses_annual=0.0`, `*interest_annual=0.0`, `*dividends_annual=0.0`, `*cost_annual=None`, `*college_cost_annual=None`, `*birth_month=None` |
 

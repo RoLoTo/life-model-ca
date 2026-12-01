@@ -189,7 +189,7 @@ Builds: `Person`.
 | `dependents` | list[[Dependent](#dependent)] |  | [] |  | Dependents other than children (e.g. a supported parent). |
 | `self_employment` | [SelfEmployment](#selfemployment) (optional) |  | — |  | Self-employment income (Schedule C). |
 | `contribution_plans` | list[[ContributionPlan](#contributionplan)] (optional) |  | — | `ContributionPlan` | Recurring contributions (person.add_contribution_plan). |
-| `savings_policy` | [SavingsPolicy](#savingspolicy) (optional) |  | — | `SavingsPolicy` | Surplus sweep above a cash floor (person.savings_policy). |
+| `savings_policy` | [LegacySavingsSweep](#legacysavingssweep) (optional) |  | — | `CashAllocationPolicy` | Legacy input for an annual cash allocation sweep. |
 | `cash_allocation` | [CashAllocationPolicy](#cashallocationpolicy) (optional) |  | — | `Person.cash_allocation` | Standing allocation of cash after bills. Mutually exclusive with savings_policy. |
 | `roth_conversion` | [RothConversion](#rothconversion) (optional) |  | — | `RothConversionPolicy` | A standing yearly Roth conversion (person.roth_conversion_policy). |
 
@@ -1247,19 +1247,19 @@ Builds: `ContributionPlan`.
 | `end` | integer \\| string (optional) | YYYY-MM | — | `ContributionPlan.end` | Last month of contributions, inclusive (YYYY-MM, or a year: its December). Unset: until an event stops or changes it, except a 529 plan for a child beneficiary, which stops the month before the child's college months start (set end to keep contributing through college). |
 | `until_age` | number (optional) | age | — | `ContributionPlan.end` | Stop once the owner reaches this age: the last contribution is the month before that birthday. Exclusive with end. |
 
-## SavingsPolicy
+## LegacySavingsSweep
 
-Surplus sweep above a cash floor, once a year after the taxes are paid: at the year end into a taxable account, at the start of the next year into a tax-advantaged account or 529 (within that year's room).
+Legacy annual sweep input, built as an explicit cash allocation target.
 
-Builds: `SavingsPolicy`.
+Builds: `CashAllocationPolicy`.
 
 | Field | Type | Unit | Default | Maps to | Description |
 |---|---|---|---|---|---|
-| `cash_floor` | number | USD | **required** | `SavingsPolicy.cash_floor` | Cash kept in the named source bank, or across the person's non-reserve bank accounts. |
-| `sweep_to` | string |  | **required** | `SavingsPolicy.sweep_to` | Account receiving the surplus (brokerage, fixed income, bank, or a tax-advantaged account within its room). |
-| `source_bank` | string (optional) |  | — | `SavingsPolicy.source_bank` | Opening bank account of the person that funds the sweep. It must be spendable. |
-| `start_year` | integer (optional) | year | — | `SavingsPolicy.start_year` | First transfer year, inclusive. |
-| `end_year` | integer (optional) | year | — | `SavingsPolicy.end_year` | Last transfer year, inclusive. |
+| `cash_floor` | number | USD | **required** | `CashAllocationPolicy.cash_floor` | Cash kept in the named source bank, or across the person's non-reserve bank accounts. |
+| `sweep_to` | string |  | **required** | `CashAllocationTarget` | Account receiving the surplus (brokerage, fixed income, bank, or a tax-advantaged account within its room). |
+| `source_bank` | string (optional) |  | — | `CashAllocationTarget` | Opening bank account of the person that funds the sweep. It must be spendable. |
+| `start_year` | integer (optional) | year | — | `CashAllocationTarget` | First transfer year, inclusive. |
+| `end_year` | integer (optional) | year | — | `CashAllocationTarget` | Last transfer year, inclusive. |
 | `reserve_ontario_tax` | boolean |  | `False` |  | Protect unpaid and estimated Ontario income tax in addition to the cash floor. |
 
 ## CashAllocationPolicy
@@ -1276,6 +1276,7 @@ Builds: `CashAllocationPolicy`.
 | `buffer_months` | number | months | `0.0` |  | Keep this multiple of the person's actual monthly bills, including one-time spending and debt service. |
 | `liquidity` | [CashAllocationLiquidity](#cashallocationliquidity) (optional) |  | — |  | Optional deterministic forecast of the peak scheduled cash shortfall through each upcoming bill or earmark. Uses current recurring costs and scheduled income, expenses, contributions and known taxes. See the cash flow section of the design notes for timing and forecast assumptions. |
 | `reserve_ontario_tax` | boolean |  | `False` |  | Retain a single estimate of Ontario income tax owed. |
+| `reserve_unpaid_tax` | boolean |  | `True` |  | Protect the unpaid tax share outside Ontario. Ontario holdbacks use reserve_ontario_tax. |
 | `reserve_rrsp_fraction` | Decimal | fraction | `0` |  | Fraction of the current tax year's planned RRSP contribution to retain. |
 | `reserves` | list[[CashAllocationReserve](#cashallocationreserve)] |  | [] |  | Dated earmarks protecting cash across all targets. |
 
@@ -1285,16 +1286,16 @@ An optional prepayment or account contribution, sized against cash remaining at 
 
 | Field | Type | Unit | Default | Maps to | Description |
 |---|---|---|---|---|---|
-| `id` | string |  | **required** |  | Id of a debt, a home with a mortgage, an owned TFSA or brokerage, or a year-end bank destination. |
-| `start` | date (optional) |  | — |  | First eligible month-end date, inclusive. |
-| `end` | date (optional) |  | — |  | Last eligible month-end date, inclusive. |
+| `id` | string |  | **required** |  | Id of a liability, a mortgaged home or an owned account eligible at the selected timing. |
+| `start` | date (optional) |  | — |  | First eligible date, inclusive. |
+| `end` | date (optional) |  | — |  | Last eligible date, inclusive. |
 | `months` | list[integer] (optional) |  | — |  | Calendar months eligible for funding (1–12). Omit for every month. |
 | `cash_fraction` | Decimal | fraction | `1` |  | Share of cash still available at this target's turn. |
 | `amount_cap` | number (optional) | currency | — |  | Maximum transfer per execution. |
 | `reserves` | list[[CashAllocationReserve](#cashallocationreserve)] |  | [] |  | Additional earmarks applied only to this target. |
 | `taxable_fraction` | number | fraction | `0.5` |  | Estimated taxable fraction of a brokerage's investment return. |
-| `timing` | `"month_end"` \\| `"year_end"` |  | `"month_end"` |  | Use year_end for a taxable sweep after December tax settlement and escalators. |
-| `source_bank` | string (optional) |  | — |  | Optional owned spendable bank account funding a year_end sweep. |
+| `timing` | `"month_end"` \\| `"year_end"` \\| `"year_start"` |  | `"month_end"` |  | Allocate after monthly bills, after December settlement (year_end), or within fresh annual contribution room (year_start). |
+| `source_bank` | string (optional) |  | — |  | Optional owned spendable bank account funding an annual sweep. |
 
 ## CashAllocationReserve
 
@@ -2199,7 +2200,7 @@ Pay the live principal and quoted final interest on the contractual maturity dat
 
 ## MortgagePrepaymentEvent
 
-Apply surplus bank cash to mortgage principal after bills, reserving cash for taxes.
+Make a dated mortgage prepayment from the owner's bank cash after bills.
 
 | Field | Type | Unit | Default | Maps to | Description |
 |---|---|---|---|---|---|
@@ -2210,7 +2211,8 @@ Apply surplus bank cash to mortgage principal after bills, reserving cash for ta
 | `same_day_order` | integer |  | `0` |  | For events on the same date with equal engine priority and dependency depth, lower values run first. Automatic settlement and account-opening priorities still apply. |
 | `action` | `"prepay_mortgage"` |  | **required** |  |  |
 | `home` | string |  | **required** |  | Id of the borrower's home with the mortgage. |
-| `cash_fraction` | number |  | `1.0` |  | Fraction of cash above the tax holdback and floor to pay, from zero to one. |
+| `amount` | Decimal (optional) | USD | — |  | Requested principal payment, capped by spendable bank cash and the lender privilege. |
+| `cash_fraction` | number |  | `1.0` |  | Legacy surplus input when amount is omitted. New standing payments use cash_allocation. |
 | `cash_floor` | number | USD | `0.0` |  | Spendable cash to retain in addition to the tax holdback. |
 | `reserve_ontario_tax` | boolean |  | `False` |  | Protect unpaid and estimated Ontario income tax in addition to the cash floor. |
 | `reserve_rrsp_fraction` | Decimal (optional) |  | — |  | Protect this fraction (0 to 1] of the current year's remaining eligible RRSP room in addition to the cash floor. |
@@ -2266,7 +2268,7 @@ Repay all or part of a credit line from spendable cash. The Ontario return polic
 
 ## BridgePrepaymentEvent
 
-Apply surplus bank cash to a credit line after bills, reserving cash for taxes and RRSP room.
+Legacy surplus event. Use repay_bridge for a dated repayment or cash_allocation for standing prepayment.
 
 | Field | Type | Unit | Default | Maps to | Description |
 |---|---|---|---|---|---|

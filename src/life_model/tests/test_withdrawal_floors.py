@@ -387,7 +387,7 @@ class TestWithdrawalFloorsSpecRoundTrip(unittest.TestCase):
         data["withdrawal_floors"] = {"bank": 1_000}
         with self.assertRaises(ValueError) as raised:
             load_spec(data)
-        self.assertIn("SavingsPolicy.cash_floor", str(raised.exception))
+        self.assertIn("CashAllocationPolicy.cash_floor", str(raised.exception))
 
         data = self._base_spec()
         data["withdrawal_floors"] = {"roth_basis": 1_000}

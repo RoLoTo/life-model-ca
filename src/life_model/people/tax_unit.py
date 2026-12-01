@@ -117,7 +117,7 @@ def validate_withdrawal_floors(floors: Mapping[str, float] | None) -> dict[str, 
         if source == "bank":
             raise ValueError(
                 "withdrawal_floors applies to non-bank waterfall sources "
-                f"{WITHDRAWAL_FLOOR_SOURCES}; use a reserve bank account or SavingsPolicy.cash_floor for cash"
+                f"{WITHDRAWAL_FLOOR_SOURCES}; use a reserve bank account or CashAllocationPolicy.cash_floor for cash"
             )
         if source in ("roth_basis", "roth_earnings"):
             raise ValueError(

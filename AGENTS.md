@@ -108,7 +108,7 @@ fixtures use only synthetic names (a test enforces an allowlist).
   I bonds / bond funds, `allocation=` / `expense_ratio_pct=` on investments); jobs take the pay stub
   (`PayrollDeductions`, `start_year` / `end_year`, `Bonus`, `raises`, existing RSU grants, `ESPP`).
   Recurring contributions, the yearly surplus sweep and Roth conversions are standing policies on the
-  person (`life_model/policies.py`: `ContributionPlan`, `SavingsPolicy`, `RothConversionPolicy`,
+  person (`life_model/policies.py`: `ContributionPlan`, `RothConversionPolicy`,
   `convert_to_roth`), changeable between months; a `ContributionPlan` has a `start`/`end` window. Bank
   and brokerage accounts can be joint between spouses (`joint_owner=`; registered under the titled
   owner, usable by both, income split 50/50, passed to the survivor at a death). Constructors take canonical keyword names (`owner=`,
@@ -116,7 +116,7 @@ fixtures use only synthetic names (a test enforces an allowlist).
   `DeprecationWarning` (`life_model/deprecated_names.py`). Library code must use the canonical names.
 - **Cash allocation.** `Person.cash_allocation` (`life_model/cash_allocation.py`) runs after monthly
   bills at the priority-10 life-event slot. It holds reserves, then funds debt, TFSA or brokerage
-  targets by explicit order or after-tax rate. The policy is mutually exclusive with `SavingsPolicy`.
+  targets by explicit order or after-tax rate. It also schedules optional annual sweeps.
   An opt-in liquidity forecast protects cash through scheduled bills and earmarks. The optional taxable year-end
   target runs at priority 15 with a fresh tax holdback. See [the design notes](docs/design.md#cash-flow).
 - **Ontario path.** `OntarioRetirementPolicy` plugs into the same taxpayer and
@@ -151,7 +151,7 @@ fixtures use only synthetic names (a test enforces an allowlist).
 - **RL environment** (`deepqlearning/envs/financial/`). `FinancialLifeEnv(config=
   {"action_space": "flat" | "factored", "decision_interval": "year" | "quarter" | "month"})`: the
   flat `Discrete(52)` one-off moves stay the default; the factored `MultiDiscrete` space is ten
-  standing-policy slots (`policies.py`) that set the core `ContributionPlan` / `SavingsPolicy` /
+  standing-policy slots (`policies.py`) that set the core `ContributionPlan` / `CashAllocationPolicy` /
   `RothConversionPolicy` objects, the household `withdrawal_order`, retirement and the Social Security
   claim, with per-slot legal masks. An env step runs 12, 3 or 1 monthly model steps; `"year"` must
   stay bit-identical to `model.step_year()` (a twin-env test). PPO/REINFORCE take `MultiDiscrete`
@@ -233,7 +233,7 @@ notes go in the git-ignored `CLAUDE.local.md`.
   residency timeline.
 - Silent defaults: `Person` is immortal and files single unless told otherwise; `Spending` and
   `Salary` growth default to 0%; rent rises 5%; investments grow at 7%; cash earns 0% and surplus
-  cash is never invested without a `SavingsPolicy` or `CashAllocationPolicy`; every child costs the configured bands on top of
+  cash is never invested without a `CashAllocationPolicy`; every child costs the configured bands on top of
   spending; health costs stop with the job (no coverage before Medicare, no Medicare premiums without
   `healthcare`); funeral and final-year medical costs are charged only for a person with a `healthcare`
   block; long-term care is off unless `healthcare.long_term_care`, and an unpaid care cost becomes debt

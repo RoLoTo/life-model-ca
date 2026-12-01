@@ -64,7 +64,7 @@ MONEY_TOLERANCE = 0.01
 #: and the pre-tax solve converges to a tenth of a cent, so anything above a dollar is real cash.
 CASH_FLOOR_TOLERANCE = 1.0
 #: The household cash floor (dollars kept in the bank before anything is sold). The payment waterfall
-#: keeps none (a ``SavingsPolicy``'s ``cash_floor`` only bounds its year-end sweep), so it is zero.
+#: keeps none (a ``CashAllocationPolicy``'s ``cash_floor`` only bounds optional allocations), so it is zero.
 DEFAULT_CASH_FLOOR = 0.0
 
 _WATERFALL_DRAW_KINDS = ("forced_sale", "pretax_withdrawal")

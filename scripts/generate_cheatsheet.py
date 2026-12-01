@@ -64,7 +64,7 @@ CORE_CLASSES = (
     ("life_model.insurance.social_security", "SocialSecurity"),
     ("life_model.charity.donation", "Donation"),
     ("life_model.policies", "ContributionPlan"),
-    ("life_model.policies", "SavingsPolicy"),
+    ("life_model.cash_allocation", "CashAllocationPolicy"),
     ("life_model.policies", "RothConversionPolicy"),
     ("life_model.dependents.child", "Child"),
 )
@@ -288,12 +288,12 @@ def silent_defaults() -> list[tuple[str, str, str]]:
             ),
         ),
         (
-            "`Person.savings_policy`",
+            "`Person.cash_allocation`",
             "None (no sweep)",
             (
                 "Surplus income stays in the bank at the bank's yield for the whole run: over decades it piles up "
-                "as low-yield cash. `SavingsPolicy(cash_floor=, sweep_to=)` (spec: `savings_policy`) invests cash "
-                "above a floor every year (the spec validator warns on a long run without one)."
+                "as low-yield cash. `CashAllocationPolicy` directs cash "
+                "above a floor to its targets (the spec validator warns on a long run without one)."
             ),
         ),
         (

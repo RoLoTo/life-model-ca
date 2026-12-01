@@ -1241,9 +1241,34 @@ class _Builder:
 
     # --- standing savings policies ---
 
+    def legacy_savings_allocation(self, person: s.Person) -> s.CashAllocationPolicy | None:
+        legacy = person.savings_policy
+        if legacy is None:
+            return None
+        account = self.built.items[legacy.sweep_to]
+        from ..base_classes import TaxAdvantagedAccount
+        from ..dependents.plan529 import Plan529
+
+        timing = "year_start" if isinstance(account, (TaxAdvantagedAccount, Plan529)) else "year_end"
+        return s.CashAllocationPolicy(
+            order=[legacy.sweep_to],
+            cash_floor=legacy.cash_floor,
+            reserve_ontario_tax=legacy.reserve_ontario_tax,
+            reserve_unpaid_tax=False,
+            targets=[
+                s.CashAllocationTarget(
+                    id=legacy.sweep_to,
+                    timing=timing,
+                    source_bank=legacy.source_bank,
+                    start=None if legacy.start_year is None else date(legacy.start_year, 1, 1),
+                    end=None if legacy.end_year is None else date(legacy.end_year, 12, 31),
+                )
+            ],
+        )
+
     def attach_policies(self, person, p: s.Person) -> None:
         """Attach the person's standing contribution, surplus and conversion policies."""
-        from ..policies import MAX, ContributionPlan, RothConversionPolicy, SavingsPolicy
+        from ..policies import MAX, ContributionPlan, RothConversionPolicy
 
         for plan in p.contribution_plans or ():
             account = self.built.items[plan.account]
@@ -1268,17 +1293,8 @@ class _Builder:
             # Provenance for the extractor: the window as written (until_age, or no end for a 529's default).
             core_plan.spec_window = (plan.start, plan.end, plan.until_age)
             person.add_contribution_plan(core_plan)
-        savings = p.savings_policy
-        if savings is not None:
-            person.savings_policy = SavingsPolicy(
-                cash_floor=savings.cash_floor,
-                sweep_to=self.built.items[savings.sweep_to],
-                source_bank=self.built.items[savings.source_bank] if savings.source_bank is not None else None,
-                start_year=savings.start_year,
-                end_year=savings.end_year,
-                reserve_ontario_tax=savings.reserve_ontario_tax,
-            )
-        if p.cash_allocation is not None:
+        allocation = p.cash_allocation or self.legacy_savings_allocation(p)
+        if allocation is not None:
             from ..cash_allocation import (
                 CashAllocationPolicy,
                 CashAllocationReserve,
@@ -1287,7 +1303,6 @@ class _Builder:
             )
             from ..liquidity import CashAllocationLiquidity
 
-            allocation = p.cash_allocation
             CashAllocationRunner.for_model(self.model, self.event_schedule())
             person.cash_allocation = CashAllocationPolicy(
                 **allocation.model_dump(exclude={"targets", "reserves", "liquidity"}),

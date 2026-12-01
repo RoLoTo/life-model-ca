@@ -174,16 +174,17 @@ class TestSlotsSetEngineObjects(unittest.TestCase):
     def test_sweep_policies(self):
         env = _env()
         _set(env, sweep_policy="sweep_to_brokerage")
-        policy = env.person.savings_policy
-        self.assertIs(policy.sweep_to, env.brokerage)
+        policy = env.person.cash_allocation
+        self.assertEqual(policy.targets[0].id, env.brokerage.spec_id)
         self.assertAlmostEqual(policy.cash_floor, env.person.spending.base / 2)
         _set(env, sweep_policy="sweep_to_bonds")
-        bonds = env.person.savings_policy.sweep_to
+        bonds = env.policies.bond_fund()
+        self.assertEqual(env.person.cash_allocation.targets[0].id, bonds.spec_id)
         self.assertIsInstance(bonds, FixedIncomeHolding)
         self.assertEqual(bonds.kind, "bond_fund")
         self.assertFalse(bonds.reserve)
         _set(env, sweep_policy="hold_cash")
-        self.assertIsNone(env.person.savings_policy)
+        self.assertIsNone(env.person.cash_allocation)
 
     def test_spending_adjust_is_scaled_by_the_interval(self):
         env = _env()

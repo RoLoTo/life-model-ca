@@ -3078,32 +3078,31 @@ class ContributionPlan(SpecModel):
         return self
 
 
-class SavingsPolicy(SpecModel):
-    """Surplus sweep above a cash floor, once a year after the taxes are paid: at the year end into a taxable
-    account, at the start of the next year into a tax-advantaged account or 529 (within that year's room)."""
+class LegacySavingsSweep(SpecModel):
+    """Legacy annual sweep input, built as an explicit cash allocation target."""
 
-    CORE_CLASS = "SavingsPolicy"
+    CORE_CLASS = "CashAllocationPolicy"
 
     cash_floor: NonNegativeMoney = spec_field(
         description="Cash kept in the named source bank, or across the person's non-reserve bank accounts.",
         unit="USD",
-        core="SavingsPolicy.cash_floor",
+        core="CashAllocationPolicy.cash_floor",
     )
     sweep_to: Identifier = spec_field(
         description="Account receiving the surplus (brokerage, fixed income, bank, or a tax-advantaged account "
         "within its room).",
-        core="SavingsPolicy.sweep_to",
+        core="CashAllocationTarget",
     )
     source_bank: Identifier | None = spec_field(
         None,
         description="Opening bank account of the person that funds the sweep. It must be spendable.",
-        core="SavingsPolicy.source_bank",
+        core="CashAllocationTarget",
     )
     start_year: Year | None = spec_field(
-        None, description="First transfer year, inclusive.", unit="year", core="SavingsPolicy.start_year"
+        None, description="First transfer year, inclusive.", unit="year", core="CashAllocationTarget"
     )
     end_year: Year | None = spec_field(
-        None, description="Last transfer year, inclusive.", unit="year", core="SavingsPolicy.end_year"
+        None, description="Last transfer year, inclusive.", unit="year", core="CashAllocationTarget"
     )
 
     reserve_ontario_tax: bool = spec_field(
@@ -3111,7 +3110,7 @@ class SavingsPolicy(SpecModel):
     )
 
     @model_validator(mode="after")
-    def _source_and_window(self) -> "SavingsPolicy":
+    def _source_and_window(self) -> "LegacySavingsSweep":
         if self.source_bank == self.sweep_to:
             raise ValueError("A savings sweep needs distinct source and destination accounts")
         if self.start_year is not None and self.end_year is not None and self.end_year < self.start_year:
@@ -3150,10 +3149,10 @@ class CashAllocationTarget(SpecModel):
     """An optional prepayment or account contribution, sized against cash remaining at its turn."""
 
     id: Identifier = spec_field(
-        description="Id of a debt, a home with a mortgage, an owned TFSA or brokerage, or a year-end bank destination."
+        description="Id of a liability, a mortgaged home or an owned account eligible at the selected timing."
     )
-    start: date | None = spec_field(None, description="First eligible month-end date, inclusive.")
-    end: date | None = spec_field(None, description="Last eligible month-end date, inclusive.")
+    start: date | None = spec_field(None, description="First eligible date, inclusive.")
+    end: date | None = spec_field(None, description="Last eligible date, inclusive.")
     months: list[_AllocationMonth] | None = spec_field(
         None, description="Calendar months eligible for funding (1–12). Omit for every month."
     )
@@ -3169,19 +3168,21 @@ class CashAllocationTarget(SpecModel):
     taxable_fraction: Annotated[float, Field(ge=0, le=1)] = spec_field(
         0.5, description="Estimated taxable fraction of a brokerage's investment return.", unit="fraction"
     )
-    timing: Literal["month_end", "year_end"] = spec_field(
-        "month_end", description="Use year_end for a taxable sweep after December tax settlement and escalators."
+    timing: Literal["month_end", "year_end", "year_start"] = spec_field(
+        "month_end",
+        description="Allocate after monthly bills, after December settlement (year_end), or within "
+        "fresh annual contribution room (year_start).",
     )
     source_bank: Identifier | None = spec_field(
-        None, description="Optional owned spendable bank account funding a year_end sweep."
+        None, description="Optional owned spendable bank account funding an annual sweep."
     )
 
     @model_validator(mode="after")
     def _date_and_source(self) -> "CashAllocationTarget":
         if self.start is not None and self.end is not None and self.start > self.end:
             raise ValueError("A target cannot end before it starts")
-        if self.source_bank is not None and (self.timing != "year_end" or self.source_bank == self.id):
-            raise ValueError("A source bank is only used for a year_end sweep to a different account")
+        if self.source_bank is not None and (self.timing == "month_end" or self.source_bank == self.id):
+            raise ValueError("A source bank is only used for an annual sweep to a different account")
         return self
 
 
@@ -3217,6 +3218,9 @@ class CashAllocationPolicy(SpecModel):
         "See the cash flow section of the design notes for timing and forecast assumptions.",
     )
     reserve_ontario_tax: bool = spec_field(False, description="Retain a single estimate of Ontario income tax owed.")
+    reserve_unpaid_tax: bool = spec_field(
+        True, description="Protect the unpaid tax share outside Ontario. Ontario holdbacks use reserve_ontario_tax."
+    )
     reserve_rrsp_fraction: _AllocationFraction = spec_field(
         Decimal(0),
         description="Fraction of the current tax year's planned RRSP contribution to retain.",
@@ -3458,8 +3462,8 @@ class Person(SpecModel):
     contribution_plans: list[ContributionPlan] | None = spec_field(
         None, description="Recurring contributions (person.add_contribution_plan).", core="ContributionPlan"
     )
-    savings_policy: SavingsPolicy | None = spec_field(
-        None, description="Surplus sweep above a cash floor (person.savings_policy).", core="SavingsPolicy"
+    savings_policy: LegacySavingsSweep | None = spec_field(
+        None, description="Legacy input for an annual cash allocation sweep.", core="CashAllocationPolicy"
     )
     cash_allocation: CashAllocationPolicy | None = spec_field(
         None,
@@ -4616,12 +4620,22 @@ class MortgageMaturityEvent(EventBase):
 
 
 class MortgagePrepaymentEvent(EventBase):
-    """Apply surplus bank cash to mortgage principal after bills, reserving cash for taxes."""
+    """Make a dated mortgage prepayment from the owner's bank cash after bills."""
 
     action: Literal["prepay_mortgage"]
     home: Identifier = spec_field(description="Id of the borrower's home with the mortgage.")
+    amount: CashAmount | None = spec_field(
+        None,
+        description="Requested principal payment, capped by spendable bank cash and the lender privilege.",
+        unit="USD",
+        gt=0,
+        allow_inf_nan=False,
+    )
     cash_fraction: float = spec_field(
-        1.0, description="Fraction of cash above the tax holdback and floor to pay, from zero to one.", ge=0, le=1
+        1.0,
+        description="Legacy surplus input when amount is omitted. New standing payments use cash_allocation.",
+        ge=0,
+        le=1,
     )
     cash_floor: NonNegativeMoney = spec_field(
         0.0,
@@ -4647,6 +4661,10 @@ class MortgagePrepaymentEvent(EventBase):
         when = self.at
         if when.year is None or when.month is None or when.day != monthrange(when.year, when.month)[1]:
             raise ValueError("A mortgage prepayment requires the last day of an explicit calendar month")
+        if self.amount is not None and (
+            self.cash_fraction != 1 or self.cash_floor or self.reserve_ontario_tax or self.reserve_rrsp_fraction
+        ):
+            raise ValueError("Specify either a dated amount or the legacy surplus settings")
         return self
 
 
@@ -4724,7 +4742,7 @@ class RepayBridgeEvent(BridgeEvent):
 
 
 class BridgePrepaymentEvent(BridgeEvent):
-    """Apply surplus bank cash to a credit line after bills, reserving cash for taxes and RRSP room."""
+    """Legacy surplus event. Use repay_bridge for a dated repayment or cash_allocation for standing prepayment."""
 
     action: Literal["prepay_bridge"]
     cash_fraction: float = spec_field(

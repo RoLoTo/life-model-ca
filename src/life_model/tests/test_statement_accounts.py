@@ -20,13 +20,14 @@ from ..account.hsa import HealthSavingsAccount
 from ..account.job401k import Job401kAccount
 from ..account.roth_IRA import RothIRA
 from ..account.traditional_IRA import TraditionalIRA
+from ..cash_allocation import CashAllocationPolicy, CashAllocationTarget
 from ..dependents.plan529 import Plan529
 from ..invariants import check_model
 from ..ledger import FlowKind
 from ..model import LifeModel
 from ..people.family import Family
 from ..people.person import Person, Spending
-from ..policies import ContributionPlan, RothConversionPolicy, SavingsPolicy, convert_to_roth
+from ..policies import ContributionPlan, RothConversionPolicy, convert_to_roth
 from ..tax.income import IncomeType
 from ..work.job import Job, Salary
 
@@ -349,7 +350,12 @@ class TestPolicies(unittest.TestCase):
         model = _model()
         alex = _person(model, bank=100_000)
         brokerage = BrokerageAccount(alex, growth_pct=0, dividend_yield_pct=0)
-        alex.savings_policy = SavingsPolicy(cash_floor=20_000, sweep_to=brokerage)
+        brokerage.spec_id = "brokerage"
+        alex.cash_allocation = CashAllocationPolicy(
+            cash_floor=20_000,
+            order=["brokerage"],
+            targets=[CashAllocationTarget(id="brokerage", timing="year_end")],
+        )
         model.step_year()
         self.assertAlmostEqual(alex.bank_account_balance, 20_000, places=2)
         self.assertAlmostEqual(brokerage.balance, 80_000, places=2)
@@ -359,7 +365,12 @@ class TestPolicies(unittest.TestCase):
         model = _model()
         alex = _person(model, bank=50_000)
         bonds = FixedIncomeHolding(alex, kind="bond_fund", face=0, rate_pct=3, growth_pct=3)
-        alex.savings_policy = SavingsPolicy(cash_floor=10_000, sweep_to=bonds)
+        bonds.spec_id = "bonds"
+        alex.cash_allocation = CashAllocationPolicy(
+            cash_floor=10_000,
+            order=["bonds"],
+            targets=[CashAllocationTarget(id="bonds", timing="year_end")],
+        )
         model.step_year()
         self.assertAlmostEqual(bonds.balance, 40_000, places=2)
 
@@ -370,7 +381,12 @@ class TestPolicies(unittest.TestCase):
         ira = TraditionalIRA(alex, growth_pct=0)
         if plan:
             alex.add_contribution_plan(ContributionPlan(ira, amount_annual="max"))
-        alex.savings_policy = SavingsPolicy(cash_floor=10_000, sweep_to=ira)
+        ira.spec_id = "ira"
+        alex.cash_allocation = CashAllocationPolicy(
+            cash_floor=10_000,
+            order=["ira"],
+            targets=[CashAllocationTarget(id="ira", timing="year_start")],
+        )
         return model, alex, ira
 
     def test_sweep_into_an_ira_is_made_at_the_year_start_and_deducted_that_year(self):

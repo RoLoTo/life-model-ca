@@ -19,7 +19,7 @@ Slot                       Values (after ``no_change``)                         
 ``roth_401k_rate``         0, 3, 6, 10, 15, max                                  (payroll, 401(k) bucket)
 ``ira_contribution``       none, traditional_max, roth_max                       ``ContributionPlan`` (bank)
 ``hsa_contribution``       none, max                                             ``ContributionPlan`` (payroll)
-``sweep_policy``           hold_cash, sweep_to_brokerage, sweep_to_bonds         ``SavingsPolicy``
+``sweep_policy``           hold_cash, sweep_to_brokerage, sweep_to_bonds         ``CashAllocationPolicy``
 ``spending_adjust``        cut_10, cut_5, hold, raise_5, raise_10                ``Spending.base``
 ``withdrawal_order``       default, roth_first, pretax_first, brokerage_first    ``Family.withdrawal_order``
 ``retire``                 no, yes                                               ``Job.retire``
@@ -43,7 +43,7 @@ Semantics worth knowing:
   the current exact age (62 at the earliest); a household that never claims starts benefits at the
   maximum delayed-credit age (70), the SSA's practical backstop. ``no`` / ``not_yet`` restate the
   default and are legal only before retirement / claiming.
-* **Sweeps run once a year** after taxes (the engine's ``SweepRunner``), keeping a cash floor of
+* **Sweeps run once a year** after taxes (the allocator's year-end phase), keeping a cash floor of
   :data:`SWEEP_FLOOR_MONTHS` of current spending (refreshed at every decision); ``sweep_to_bonds``
   sweeps into a bond fund the env opens for the household (in the ``fixed_income`` waterfall step).
 * **Roth conversions run every December** before taxes, filling ordinary income to the top of the
@@ -60,9 +60,10 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from life_model.account.fixed_income import FixedIncomeHolding
+from life_model.cash_allocation import CashAllocationPolicy, CashAllocationTarget
 from life_model.insurance.social_security import get_max_delayed_retirement_credit_age, get_min_early_retirement_age
 from life_model.people.tax_unit import DEFAULT_WITHDRAWAL_ORDER, validate_withdrawal_order
-from life_model.policies import MAX, ContributionPlan, RothConversionPolicy, SavingsPolicy
+from life_model.policies import MAX, ContributionPlan, RothConversionPolicy
 
 if TYPE_CHECKING:
     from .environment import FinancialLifeEnv
@@ -336,7 +337,7 @@ class StandingPolicies:
 
     def refresh(self) -> None:
         """Re-derive decision-time quantities (the sweep's cash floor, the conversion's source)."""
-        policy = self.person.savings_policy
+        policy = self.person.cash_allocation
         if policy is not None:
             policy.cash_floor = self._cash_floor()
         conversion = self.person.roth_conversion_policy
@@ -421,10 +422,17 @@ class StandingPolicies:
 
     def _set_sweep_policy(self, value: str, _interval: int) -> None:
         if value == "hold_cash":
-            self.person.savings_policy = None
+            self.person.cash_allocation = None
         else:
             target = self.env.brokerage if value == "sweep_to_brokerage" else self.bond_fund()
-            self.person.savings_policy = SavingsPolicy(cash_floor=self._cash_floor(), sweep_to=target)
+            if getattr(target, "spec_id", None) is None:
+                target.spec_id = "rl-brokerage" if value == "sweep_to_brokerage" else "rl-bonds"
+            self.person.cash_allocation = CashAllocationPolicy(
+                cash_floor=self._cash_floor(),
+                reserve_unpaid_tax=False,
+                order=[target.spec_id],
+                targets=[CashAllocationTarget(id=target.spec_id, timing="year_end")],
+            )
         self.state["sweep_policy"] = value
 
     def _set_spending_adjust(self, value: str, interval_months: int) -> None:

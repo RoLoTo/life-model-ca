@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Literal
 
 from ..canada import funding
 from ..ledger import FlowKind
-from ..model import Event, EventKind, snap_money
+from ..model import snap_money
 from .heloc import HomeEquityLine
 
 if TYPE_CHECKING:
@@ -578,48 +578,6 @@ class DatedBridgeLine(HomeEquityLine):
         if actual > 0:
             self._apply_payment(actual, when=when, preserve_accrued_through=True)
         return float(max(_ZERO, actual))
-
-    def prepay_surplus(
-        self, when: date, *, cash_fraction: float = 1.0, cash_floor: float = 0.0, tax_holdback: float | None = None
-    ) -> float:
-        """Apply month-end surplus cash above reserves to this credit line after bills."""
-        from ..policies import month_end_surplus_cash
-
-        if (when.year, when.month) != (self.model.year, self.model.month) or self.model.current_stage != "post_step":
-            raise ValueError("A credit-line surplus prepayment must execute after bills in its scheduled month")
-        if when.day != monthrange(when.year, when.month)[1]:
-            raise ValueError("A credit-line surplus prepayment must be dated on the last day of the month")
-        if not 0 <= cash_fraction <= 1:
-            raise ValueError("The prepayment cash fraction must be between zero and one")
-        if not isfinite(cash_floor) or cash_floor < 0:
-            raise ValueError("The prepayment cash floor must be finite and non-negative")
-        if not self.drawn_principal:
-            return 0.0
-        person = self.person
-        surplus = month_end_surplus_cash(
-            person, cash_floor=cash_floor, cash_fraction=cash_fraction, tax_holdback=tax_holdback
-        )
-        principal_before = self.drawn_principal
-        paid = self.prepay(surplus.requested, when)
-        principal_paid = principal_before - self.drawn_principal
-        self.model.event_log.add(
-            Event(
-                EventKind.BRIDGE_PREPAYMENT,
-                person=person,
-                account=self,
-                amount=paid,
-                cause="month-end surplus",
-                date=when.isoformat(),
-                principal_paid=float(principal_paid),
-                interest_paid=float(Decimal(str(paid)) - principal_paid),
-                cash_before=surplus.cash_before,
-                cash_floor=cash_floor,
-                tax_holdback=surplus.tax_holdback,
-                cash_fraction=cash_fraction,
-                requested=float(surplus.requested),
-            )
-        )
-        return paid
 
     def _clear(self) -> None:
         if self.drawn_principal:

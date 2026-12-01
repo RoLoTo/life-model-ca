@@ -150,14 +150,10 @@ price determines the commission, and both costs reduce settled proceeds.
 
 ## Month-end mortgage prepayments
 
-Schedule a `prepay_mortgage` event on the last day of a month. The
-payment uses settled bank cash after that month's bills. Set
-`cash_floor` for a cash floor and `cash_fraction` for the share of
-remaining cash to pay. Under the Ontario return policy,
-`reserve_ontario_tax: true` also retains outstanding and estimated
-current-year tax using income, credits, and withholding recorded to date.
-Use a cash reserve for a scheduled RRSP contribution. A future deduction
-affects the return once the contribution is made.
+Add the mortgaged home's id as a `cash_allocation` target for recurring prepayment.
+The policy's `cash_floor`, dated reserves and `reserve_ontario_tax` protect cash before
+the monthly allocation. For a one-off payment, use `prepay_mortgage` with an `amount`
+and the last day of the month.
 
 For a capped mortgage, put `prepayment_privilege` on the mortgage or on
 the purchase's `cash_funding`. Supply the first eligible `anniversary`
@@ -200,16 +196,10 @@ payment frequency, and renewal fees require separate modelling.
 
 ## Surplus to taxable savings
 
-Use `savings_policy` on the person to sweep surplus cash into an owned
-interest-bearing bank account at year end. Set `source_bank` to a
-checking account if the floor should stay in that account. The
-destination remains ordinary spendable bank cash. Its credited interest
-flows into the Ontario return.
-
-Use `start_year` and `end_year` to limit the sweep to specific years.
-With Ontario personal tax enabled, `reserve_ontario_tax: true` keeps
-unpaid tax in addition to the cash floor. An earmarked RRSP reserve is a
-separate asset and supplies no cash for this transfer.
+Set a `cash_allocation` target with `timing: year_end` to sweep into an owned
+interest-bearing bank. Set `source_bank` to hold the floor in the checking account.
+Use the target's `start` and `end` dates to limit the sweep. The destination stays
+spendable and its credited interest flows into the Ontario return.
 
 [CRA interest and other investment income](https://www.canada.ca/en/revenue-agency/services/tax/individuals/topics/about-your-tax-return/tax-return/completing-a-tax-return/personal-income/line-12100-interest-other-investment-income.html)
 

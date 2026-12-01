@@ -119,10 +119,12 @@ Each person owns collections of assets, liabilities and accounts. Ownership, inc
   excludes investment returns, planned sales and investment withdrawals, discretionary dividends,
   and future unassessed tax except for the current Ontario draft anchor. Bank-specific and
   contribution-room restrictions continue to apply at payment time.
-- **Year-end sweep:** An optional taxable `year_end` target at priority 15 sizes its December
+- **Annual allocation:** An optional taxable `year_end` target at priority 15 sizes its December
   transfer after tax settlement and escalators. It can name a source bank. Each December phase
-  computes its holdback once, before its first fundable target. Separately dated contribution
-  plans keep their configured timing.
+  computes its holdback once, before its first fundable target. An optional tax-advantaged
+  `year_start` target uses the new year's contribution room at priority 10. Separately dated
+  contribution plans keep their configured timing. Older specs with a `savings_policy` are read
+  as annual allocation targets and snapshots emit `cash_allocation`.
 - **Shortfall:** a shortfall is drawn through the household withdrawal waterfall.
 - **Dated one-off actions** remain explicit events, for example repaying a bridge loan on a date or making a scheduled prepayment. Don't use events for standing surplus behaviour.
 
@@ -139,10 +141,9 @@ The code doesn't follow these principles yet in the following ways. Remove an en
 
 - Mortgages are serviced through `Home` and are left out of `Person.all_debts`.
 - `Person.liabilities` omits unpaid bills carried in `person.debt` and accrued `TaxDue`.
-- Month-end `prepay_surplus` events still target `Mortgage` and `DatedBridgeLine` separately.
+- Archived specs can still contain month-end surplus events. The spec reader sizes their payment using the original reserves and executes it through `Liability.prepay`.
 - `deductible_share` duplicates eligibility rules from the tax code.
 - `CarLoan` has no vehicle asset behind it.
-- `SavingsPolicy` still sweeps into one target within a year window. It and the month-end surplus prepayment events remain available alongside `CashAllocationPolicy`.
 - `OntarioRetirementPolicy` supports one taxpayer.
 
 ## Decision log

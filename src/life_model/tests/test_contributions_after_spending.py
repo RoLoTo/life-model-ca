@@ -14,6 +14,7 @@ from pathlib import Path
 
 from ..account.bank import BankAccount
 from ..account.brokerage import BrokerageAccount
+from ..cash_allocation import CashAllocationPolicy, CashAllocationTarget
 from ..config.financial_config import FinancialConfig
 from ..debt.heloc import HomeEquityLine
 from ..housing.home import Home, HomeExpenses
@@ -22,7 +23,7 @@ from ..ledger import account_label, household_balance_sheet
 from ..model import LifeModel
 from ..people.family import Family
 from ..people.person import Person, Spending, SpendingLine
-from ..policies import ContributionPlan, SavingsPolicy
+from ..policies import ContributionPlan
 from ..work.job import Job, Salary
 
 TEST_CONFIG = str(Path(__file__).parent / "fixtures" / "test_config.yaml")
@@ -102,7 +103,13 @@ class TestContributionsAfterSpendingCategories(unittest.TestCase):
     def test_sweep_keeps_the_floor_for_next_years_categories(self):
         categories = {"living": SpendingLine(3000, period="monthly", growth_pct=0)}
         model, person, _bank, brokerage = _household(categories=categories, bank=5000, end_year=2027)
-        person.savings_policy = SavingsPolicy(cash_floor=6000, sweep_to=brokerage)
+        brokerage.spec_id = "brokerage"
+        person.cash_allocation = CashAllocationPolicy(
+            cash_floor=6000,
+            order=["brokerage"],
+            reserve_unpaid_tax=False,
+            targets=[CashAllocationTarget(id="brokerage", timing="year_end")],
+        )
         model.step_year()
         self.assertAlmostEqual(person.bank_account_balance, 6000, places=2)
         self.assertGreater(brokerage.balance, 0)

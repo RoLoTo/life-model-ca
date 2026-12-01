@@ -409,12 +409,12 @@ class _SpecChecker:
                     low.append(f"{p.name}'s {a.company} {a.type} at {rate:g}%")
         if low:
             self.warn(
-                "people[*].savings_policy",
-                "no one has a savings_policy, so surplus income stays in the bank for the whole run, here "
+                "people[*].cash_allocation",
+                "no one has a cash allocation policy, so surplus income stays in the bank for the whole run, here "
                 + ", ".join(low)
                 + ": over a long run it piles up as low-yield cash (net worth and peak-year answers depend on it).",
-                "add savings_policy: {cash_floor: <dollars to keep>, sweep_to: <a brokerage, IRA or savings account "
-                "id>} to invest cash above the floor every year; or keep it on purpose (meta.accepted_warnings: "
+                "add cash_allocation with an investment target and cash floor; or keep the cash on purpose "
+                "(meta.accepted_warnings: "
                 "[cash_not_invested]) and say so in the assumptions.",
                 "cash_not_invested",
             )
@@ -1186,9 +1186,9 @@ class _SpecChecker:
             account = accounts.get(target.id)
             allowed = isinstance(account, (s.BrokerageAccount, s.TFSA)) or target.id in liability_ids
             if target.timing == "year_end":
-                allowed = isinstance(account, s.BrokerageAccount) or (
-                    isinstance(account, s.BankAccount) and not account.reserve and target.source_bank is not None
-                )
+                allowed = isinstance(account, (s.BrokerageAccount, s.FixedIncomeAccount, s.BankAccount))
+            elif target.timing == "year_start":
+                allowed = isinstance(account, (s.TraditionalIRA, s.RothIRA, s.HealthSavingsAccount, s.Plan529, s.TFSA))
             if not allowed:
                 self.error(
                     f"{target_path}.id",
@@ -1579,7 +1579,9 @@ class _SpecChecker:
         for i, event in enumerate(self.spec.events):
             path = f"events[{i}]"
             self.check_person_ref(event.person, f"{path}.person")
-            if isinstance(event, (s.MortgagePrepaymentEvent, s.BridgePrepaymentEvent)):
+            if isinstance(event, s.BridgePrepaymentEvent) or (
+                isinstance(event, s.MortgagePrepaymentEvent) and event.amount is None
+            ):
                 payer = self.people.get(event.person)
                 if payer is not None and payer.cash_allocation is not None:
                     self.warn(

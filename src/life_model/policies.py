@@ -3,7 +3,7 @@
 # Use of this source code is governed by an MIT license:
 # https://github.com/sw23/life-model/blob/main/LICENSE
 
-"""Standing savings policies: recurring contributions, a surplus sweep, Roth conversions.
+"""Standing policies for recurring contributions and Roth conversions.
 
 Each policy is a plain object attached to a person; the engine carries it out every period until it is
 changed or removed, so a running model can change it between months (the RL environment's standing
@@ -18,10 +18,6 @@ policies are these objects):
   limit) is spread evenly over the plan's ``months``; ``pct_of_pay`` takes that percent of the month's
   gross W-2 pay. ``start`` / ``end`` bound the months a plan contributes in. Change it with :meth:`ContributionPlan.set_rate` / :meth:`ContributionPlan.set_amount`, or
   replace it (``person.add_contribution_plan`` replaces the plan for the same account and bucket).
-* :class:`SavingsPolicy` (``person.savings_policy = SavingsPolicy(cash_floor=, sweep_to=)``; None holds
-  cash): once a year, after the year's taxes are paid, cash in the owner's banks above ``cash_floor``
-  moves to ``sweep_to`` (a brokerage account, a fixed-income holding, a savings account or a
-  tax-advantaged account within its room).
 * :class:`RothConversionPolicy` (``person.roth_conversion_policy = RothConversionPolicy(
   fill_bracket_pct=12)``): every December before the year's taxes, convert traditional IRA money to a Roth
   IRA, either a fixed ``amount_annual`` or enough to fill the return's ordinary income to the top of the
@@ -290,53 +286,6 @@ def _is_529(account) -> bool:
     return isinstance(account, Plan529)
 
 
-class SavingsPolicy:
-    """Invest cash above ``cash_floor`` in ``sweep_to`` once a year, after the year's taxes are paid: at
-    the year end into a taxable account; at the start of the next year into a tax-advantaged account or a
-    529 (so the contribution is within that year's room and on that year's return)."""
-
-    def __init__(
-        self,
-        *,
-        cash_floor: float,
-        sweep_to=None,
-        source_bank: "BankAccount | None" = None,
-        start_year: int | None = None,
-        end_year: int | None = None,
-        reserve_ontario_tax: bool = False,
-    ):
-        """A surplus sweep.
-
-        Args:
-            cash_floor: Dollars kept in the named bank, or across the owner's spendable banks.
-            sweep_to: Where the surplus goes: a brokerage account, fixed-income holding or bank account
-                (swept at the year end), or a tax-advantaged account or 529 (swept at the start of the
-                following year, within its room). None keeps the cash (no sweep).
-            source_bank: The owner's spendable bank account that alone funds the sweep, when supplied.
-                Assigning the policy to a person checks that the person holds it as a non-reserve bank
-                account.
-            start_year: First transfer year, inclusive.
-            end_year: Last transfer year, inclusive.
-            reserve_ontario_tax: Also retain the owner's estimated Ontario tax.
-        """
-        if cash_floor < 0:
-            raise ValueError("cash_floor must be non-negative")
-        if source_bank is not None and source_bank is sweep_to:
-            raise ValueError("A savings sweep needs distinct source and destination accounts")
-        if start_year is not None and end_year is not None and end_year < start_year:
-            raise ValueError("A savings sweep cannot end before it starts")
-        self.cash_floor = float(cash_floor)
-        self.sweep_to = sweep_to
-        self.source_bank = source_bank
-        self.start_year = start_year
-        self.end_year = end_year
-        self.reserve_ontario_tax = reserve_ontario_tax
-
-    def __repr__(self) -> str:
-        target = type(self.sweep_to).__name__ if self.sweep_to is not None else None
-        return f"SavingsPolicy(cash_floor={self.cash_floor:g}, sweep_to={target})"
-
-
 class RothConversionPolicy:
     """Convert traditional IRA money to a Roth IRA every December before the year's taxes."""
 
@@ -506,9 +455,6 @@ class PolicyRunner(LifeModelAgent):
     * ``pre_step`` (-50): a windowed 401(k) plan's percent (0 outside its start/end months), before payroll.
     * ``post_step`` (5): bank-sourced contributions, after the month's bills.
     * ``on_year_end`` (-5): Roth conversions, before the year's taxes (0).
-    * ``on_year_end`` (15, via :class:`SweepRunner`): the surplus sweep into a taxable account, after the
-      taxes and escalators.
-    * ``on_year_start`` (10, via :class:`SweepRunner`): the surplus sweep into a tax-advantaged account.
     """
 
     STEP_PRIORITY: ClassVar[dict[str, int]] = {
@@ -521,7 +467,6 @@ class PolicyRunner(LifeModelAgent):
     def __init__(self, model):
         super().__init__(model)
         self.people: list[Person] = []
-        self.sweeper = SweepRunner(model, self)
 
     @classmethod
     def for_model(cls, model) -> "PolicyRunner":
@@ -577,46 +522,6 @@ class PolicyRunner(LifeModelAgent):
                 source=policy.source,
                 target=policy.target,
             )
-
-
-class SweepRunner(LifeModelAgent):
-    """The surplus sweep of :class:`SavingsPolicy`, after the year's taxes.
-
-    A sweep into a taxable account (brokerage, fixed income, bank) runs at the year end (15, after the
-    settlement and the escalators). A sweep into a tax-advantaged account or a 529 runs at the start of
-    the next year instead (10, after the year's RMD is fixed and the plans refreshed): the year-end return
-    is already settled and the contribution counters reset by then, so a year-end contribution would
-    neither count against the year's room nor be deducted on any return. Made in the new year it is
-    within that year's room and on that year's return.
-    """
-
-    STEP_PRIORITY: ClassVar[dict[str, int]] = {"on_year_start": 10, "on_year_end": 15}
-
-    def __init__(self, model, runner: PolicyRunner):
-        super().__init__(model)
-        self.runner = runner
-
-    @staticmethod
-    def sweeps_at_year_start(account) -> bool:
-        """Whether a sweep into ``account`` is made at the start of the year (a contribution with a
-        yearly limit) rather than at the year end."""
-        from .base_classes import TaxAdvantagedAccount
-
-        return isinstance(account, TaxAdvantagedAccount) or _is_529(account)
-
-    def _sweep(self, *, year_start: bool) -> None:
-        for person in self.runner._living():
-            policy = person.savings_policy
-            if policy is None or policy.sweep_to is None:
-                continue
-            if self.sweeps_at_year_start(policy.sweep_to) == year_start:
-                sweep(person, policy)
-
-    def on_year_start(self):
-        self._sweep(year_start=True)
-
-    def on_year_end(self):
-        self._sweep(year_start=False)
 
 
 def _gross_pay_this_month(person: "Person") -> float:
@@ -748,28 +653,4 @@ def _move_from_bank(
             kind = FlowKind.TRANSFER
         person.model.ledger.post(want, kind, from_account=bank, to_account=account, cause=cause, agent=person)
         moved += want
-    return moved
-
-
-def sweep(person: "Person", policy: SavingsPolicy) -> float:
-    """Move ``person``'s cash above ``policy.cash_floor`` to ``policy.sweep_to``. Returns the amount moved."""
-    year = person.model.year
-    if (policy.start_year is not None and year < policy.start_year) or (
-        policy.end_year is not None and year > policy.end_year
-    ):
-        return 0.0
-    bank = policy.source_bank
-    if bank is not None and (bank.person is not person or bank.reserve):
-        raise ValueError("A savings sweep's source must be a spendable bank owned by the person")
-    cash = person.usable_bank_balance if bank is None else bank.balance
-    surplus = cash - policy.cash_floor
-    if policy.reserve_ontario_tax:
-        from .tax.ontario_policy import cash_reserve_for_owner
-
-        surplus -= float(cash_reserve_for_owner(person))
-    if surplus < 1.0:
-        return 0.0
-    moved = move_from_bank(person, policy.sweep_to, surplus, cause="savings sweep", source_bank=bank)
-    if moved > 0:
-        person.model.event_log.add(Event(f"{person.name} swept ${moved:,.0f} of surplus cash"))
     return moved

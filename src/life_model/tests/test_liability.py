@@ -135,24 +135,30 @@ class TestLiability(unittest.TestCase):
         self.assertEqual(debt.rate_pct, 12)
 
     def test_month_end_bridge_event_reports_partial_interest_payment(self):
-        debt = DatedBridgeLine(
-            self.owner,
-            credit_limit=2000,
-            rate_pct=0,
-            drawn_principal=1000,
-            accrued_interest=10.006,
-            accrued_through=self.when,
-        )
-        model = self.built.model
-
-        def prepay():
-            when = date(2026, 1, 31)
-            self.assertEqual(debt.prepay_capacity(when), debt.payoff_amount(when))
-            self.assertEqual(
-                debt.prepay_surplus(when, cash_floor=self.owner.usable_bank_balance - 4.25, tax_holdback=0), 4.25
-            )
-
-        LifeEvents(model, [LifeEvent(2026, "Surplus", prepay, month=1, day=31, stage="post_step")])
+        inputs = capped_inputs()
+        inputs["people"][0]["debts"] = [
+            {
+                "kind": "bridge_line",
+                "id": "bridge",
+                "credit_limit": 2000,
+                "rate_pct": 0,
+                "drawn_principal": 1000,
+                "accrued_interest": 10.006,
+                "accrued_through": "2026-01-01",
+            }
+        ]
+        inputs["events"] = [
+            {
+                "action": "prepay_bridge",
+                "person": "alex",
+                "bridge": "bridge",
+                "cash_floor": 98995.75,
+                "at": {"year": 2026, "month": 1, "day": 31},
+            }
+        ]
+        built = build_household(spec_of(inputs), config=fixture_config())
+        debt = built.items["bridge"]
+        model = built.model
         model.checks = "strict"
         model.step()
         (event,) = model.event_log.of_kind(EventKind.BRIDGE_PREPAYMENT)

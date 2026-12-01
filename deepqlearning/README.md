@@ -248,7 +248,7 @@ dollar; nothing moves money at decision time.
 | `roth_401k_rate` | same | same, `bucket="roth"` |
 | `ira_contribution` | `none, traditional_max, roth_max` | `ContributionPlan(ira, amount_annual="max")` (from the bank) |
 | `hsa_contribution` | `none, max` | `ContributionPlan(hsa, amount_annual="max", source="payroll")` |
-| `sweep_policy` | `hold_cash, sweep_to_brokerage, sweep_to_bonds` | `SavingsPolicy(cash_floor=6 months of spending, sweep_to=brokerage / a bond fund)` (yearly, after taxes) |
+| `sweep_policy` | `hold_cash, sweep_to_brokerage, sweep_to_bonds` | `CashAllocationPolicy` with a six-month spending floor and a brokerage or bond fund target (yearly, after taxes) |
 | `spending_adjust` | `cut_10, cut_5, hold, raise_5, raise_10` | `Spending.base` (an impulse, scaled by the interval's share of a year) |
 | `withdrawal_order` | `default, roth_first, pretax_first, brokerage_first` | `Family.withdrawal_order` (the household waterfall) |
 | `retire` | `no, yes` | retire now (the household's retirement age stays the latest) |
