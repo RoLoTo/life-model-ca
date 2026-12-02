@@ -3,6 +3,7 @@
 # Use of this source code is governed by an MIT license:
 # https://github.com/sw23/life-model/blob/main/LICENSE
 from abc import ABC, abstractmethod
+from calendar import monthrange
 from datetime import date
 from enum import Enum
 from typing import TYPE_CHECKING, ClassVar, Optional
@@ -43,6 +44,38 @@ class FinancialAccount(LifeModelAgent, CashFundingSource, ABC):
     that don't expose the keyword can have ``account.beneficiary`` assigned directly.
     """
 
+    allocation_timings: ClassVar[tuple[str, ...]] = ()
+    draw_source: ClassVar[str | None] = None
+    draw_kind: ClassVar[FlowKind] = FlowKind.WITHDRAWAL
+    draw_cause: ClassVar[str] = "account withdrawal"
+
+    @property
+    def draw_balance(self) -> float:
+        return self.balance
+
+    @property
+    def draw_order(self) -> tuple:
+        return (0, self.unique_id)
+
+    def draw_cash(self, amount: float) -> float:
+        return self.withdraw(amount)
+
+    allocation_kind: ClassVar[FlowKind] = FlowKind.TRANSFER
+
+    def allocation_rate(self, marginal_rate: float, taxable_fraction: float) -> float:
+        return 0.0
+
+    def allocation_capacity(self, when: date) -> float:
+        return float("inf")
+
+    def fund_from_bank(self, bank, amount: float, *, cause: str, payer) -> float:
+        bank.withdraw(amount)
+        self.deposit(amount)
+        self.model.ledger.post(
+            amount, self.allocation_kind, from_account=bank, to_account=self, cause=cause, agent=payer
+        )
+        return amount
+
     #: Whether the balance is the household's (counted in net worth and the conservation check).
     #: False for a donor-advised fund, whose money has been given away.
     IN_NET_WORTH: ClassVar[bool] = True
@@ -65,6 +98,24 @@ class FinancialAccount(LifeModelAgent, CashFundingSource, ABC):
         self.stat_balance_history = []
         if self.IN_NET_WORTH:
             self.model.ledger.post_opening(self, self._balance)
+
+    @property
+    def person(self) -> "Person":
+        return self._person
+
+    @person.setter
+    def person(self, value: "Person") -> None:
+        registry = self.model.registries.accounts
+        previous = getattr(self, "_person", None)
+        if previous is not value:
+            if previous is not None:
+                registry.unregister(previous, self)
+            self._person = value
+            registry.register(value, self)
+
+    def remove(self):
+        self.model.registries.accounts.unregister(self.person, self)
+        super().remove()
 
     @property
     def owner(self) -> "Person":
@@ -617,6 +668,9 @@ class Investment(FinancialAccount, ABC):
         """Expected annual net return (percent) for allocation decisions."""
         return self._net_growth_rate(self.model.economy.expected_rate)
 
+    def allocation_rate(self, marginal_rate: float, taxable_fraction: float) -> float:
+        return self.expected_growth_rate
+
     def _net_growth_rate(self, rate) -> float:
         if self._growth_rate_override is not None:
             return self._growth_rate_override - self.expense_ratio_pct
@@ -744,6 +798,14 @@ class TaxAdvantagedAccount(Investment, ABC):
             raise ValueError(f"basis {basis:,.2f} must be between 0 and the balance {balance:,.2f}")
         self.contribution_basis = float(balance) if basis is None else float(basis)
 
+    allocation_timings = ("year_start",)
+
+    def fund_from_bank(self, bank, amount: float, *, cause: str, payer) -> float:
+        accepted = self.contribute(amount, from_account=bank)
+        if accepted > 0:
+            bank.withdraw(accepted)
+        return accepted
+
     @abstractmethod
     def annual_contribution_limit(self) -> float:
         """The contribution limit for the owner this year (year- and age-indexed)."""
@@ -858,17 +920,65 @@ class RetirementAccount(Investment, ABC):
 
 
 class Benefit(LifeModelAgent, ABC):
-    """Abstract base class for benefits that provide periodic payments"""
+    """An owned periodic cash benefit with a product-specific entitlement."""
 
     def __init__(self, person: "Person", company: str):
         super().__init__(person.model)
         self.person = person
         self.company = company
 
+    @property
+    def person(self) -> "Person":
+        return self._person
+
+    @person.setter
+    def person(self, value: "Person") -> None:
+        registry = self.model.registries.benefits
+        previous = getattr(self, "_person", None)
+        if previous is not value:
+            if previous is not None:
+                registry.unregister(previous, self)
+            self._person = value
+            registry.register(value, self)
+
+    @property
+    def owner(self) -> "Person":
+        return self.person
+
+    def remove(self):
+        self.model.registries.benefits.unregister(self.person, self)
+        super().remove()
+
+    def receive_payment(self, amount: float, *, source: str, cause: str | None = None) -> None:
+        self.owner.receive_cash(amount, source=source, kind=FlowKind.BENEFIT, cause=cause)
+
+    def forecast_cash(self, when: date) -> float:
+        """Net payment at a dated payment event."""
+        return 0.0
+
+    def forecast_recurring_cash(self) -> float:
+        """Monthly cash from streams paid in the regular pre-step."""
+        return 0.0
+
+    def payment_events(self):
+        return ()
+
+    def monthly_payment_events(self, starts, pay_day, pay, *, priority):
+        from .lifeevents import LifeEvent
+
+        first = max((self.model.start_year, self.model.start_month), starts)
+        for year in range(first[0], self.model.end_year + 1):
+            for month in range(first[1] if year == first[0] else 1, 13):
+                day = min(pay_day, monthrange(year, month)[1])
+                when = date(year, month, day)
+                event = LifeEvent(year, self.company, pay, when, month=month, day=day)
+                event.same_day_priority = priority
+                yield event
+
     @abstractmethod
     def get_annual_benefit(self) -> float:
-        """Calculate annual benefit amount"""
+        """Calculate annual benefit amount."""
 
     @abstractmethod
     def is_eligible(self) -> bool:
-        """Check if person is eligible to receive benefits"""
+        """Check whether the owner is eligible to receive benefits."""

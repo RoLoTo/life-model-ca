@@ -543,7 +543,7 @@ def _buy_home(builder: "_Builder", person, home: s.Home, cash_funding: s.HomeCas
         # Ontario forecasts hold back the Ontario tax estimate (when requested) instead of the
         # annualized unpaid-tax estimate.
         tax_holdback = None
-        if builder.spec.meta.ontario_retirement_tax is not None:
+        if person.model.tax_policy_for(person) is not None:
             tax_holdback = Decimal(0)
             if cash_funding.reserve_ontario_tax:
                 from ..tax.ontario_policy import cash_reserve_for_owner
@@ -564,7 +564,7 @@ def _buy_home(builder: "_Builder", person, home: s.Home, cash_funding: s.HomeCas
             )
         except ClosingShortfall as gap:
             # Ontario forecasts treat unfunded closing terms as an infeasible plan.
-            if gap.required is None or builder.spec.meta.ontario_retirement_tax is not None:
+            if gap.required is None or person.model.tax_policy_for(person) is not None:
                 raise
             builder.model.event_log.add(
                 Event(
@@ -712,7 +712,7 @@ def _reserve_cash(builder: "_Builder", person, event: s.ReserveCashEvent, name: 
     if year is None or month is None or day is None:
         raise ValueError("reserve_cash needs an explicit calendar day")
     funded_on = date(year, month, day)
-    required = builder.spec.meta.ontario_retirement_tax is not None
+    required = owner.model.tax_policy_for(owner) is not None
     after_tax = available_cash_after_tax(owner)
     if event.pool_cash:
         from ..account.bank import BankFundingShortfall, fund_from_owned_banks
@@ -821,7 +821,7 @@ def _compile_corporate_event(builder: "_Builder", person, event: s.CorporateEven
             if event.year_to_date_target:
                 amount -= corp.calendar_dividends_paid.get(on.year, 0)
             if event.taxable_income_target is not None:
-                policy = person.model.income_tax_policy
+                policy = person.model.tax_policy_for(person)
                 dividend = policy.gross_for_taxable_income_target(
                     event.taxable_income_target,
                     is_noneligible_dividend=True,
@@ -1062,7 +1062,7 @@ def _give_personally(person, on: date, gift_id: str, amount: Decimal, charity: s
     from ..ledger import FlowKind
     from ..people.tax_unit import TaxUnit
 
-    policy = getattr(person.model, "income_tax_policy", None)
+    policy = person.model.tax_policy_for(person)
     if policy is None or getattr(policy, "owner", None) is not person:
         raise ValueError("Charitable gifts require the donor's Ontario return policy")
     policy.record_donation(on, gift_id, amount)
@@ -1077,7 +1077,7 @@ def _ontario_statement(person, event: s.OntarioTaxStatementEvent) -> None:
     from ..tax.canadian_employment import EmploymentIncome
     from ..tax.ontario_statement import EIBenefits, OntarioTaxStatement, OptionIncome
 
-    policy = getattr(person.model, "income_tax_policy", None)
+    policy = person.model.tax_policy_for(person)
     if policy is None or getattr(policy, "owner", None) is not person:
         raise ValueError("Reported Ontario tax facts require the owner's Ontario return policy")
     assert event.at.year is not None and event.at.month is not None and event.at.day is not None
@@ -1307,7 +1307,7 @@ def _renew_mortgage(builder: "_Builder", event: s.MortgageRenewalEvent) -> None:
     from .builder import prepayment_privilege
 
     assert event.at.year is not None and event.at.month is not None
-    if builder.spec.meta.ontario_retirement_tax is not None:
+    if home.model.tax_policy_for(home.person) is not None:
         from ..canada.funding import require_mortgage_renewal
 
         require_mortgage_renewal(home.mortgage, date(event.at.year, event.at.month, 1), event)
@@ -1345,7 +1345,7 @@ def _pay_mortgage_at_maturity(builder: "_Builder", event: s.MortgageMaturityEven
     when = scheduled_date(event)
     bridge = _owned_bridge(builder, home.person, event.bridge) if event.bridge is not None else None
     replace_with = _owned_bridge(builder, home.person, event.replace_with) if event.replace_with is not None else None
-    if builder.spec.meta.ontario_retirement_tax is not None:
+    if home.model.tax_policy_for(home.person) is not None:
         from ..canada.funding import require_mortgage_payoff
 
         require_mortgage_payoff(home.mortgage, when, event, bridge, replace_with)
@@ -1368,7 +1368,7 @@ def _legacy_surplus_prepayment(builder, liability, when, event):
 
     owner = liability.person
     tax_holdback = None
-    if builder.spec.meta.ontario_retirement_tax is not None:
+    if owner.model.tax_policy_for(owner) is not None:
         tax_holdback = float(cash_reserve_for_owner(owner)) if event.reserve_ontario_tax else 0.0
     floor = event.cash_floor + planned_rrsp_cash_reserve(owner, when.year, event.reserve_rrsp_fraction)
     surplus = month_end_surplus_cash(
@@ -1452,7 +1452,7 @@ def _bridge_transaction(builder: "_Builder", event: s.DrawBridgeEvent | s.RepayB
         rental_home = builder.built.items.get(event.rental_home) if event.rental_home is not None else None
         line.draw(event.amount, when=when, rental_home=rental_home, eligible_principal=event.eligible_principal)
     else:
-        if builder.spec.meta.ontario_retirement_tax is not None:
+        if line.model.tax_policy_for(line.person) is not None:
             from ..canada.funding import require_bridge_repayment
 
             require_bridge_repayment(line, when, event)

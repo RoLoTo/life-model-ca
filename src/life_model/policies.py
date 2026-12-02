@@ -613,11 +613,7 @@ def move_from_bank(
 def _move_from_bank(
     person: "Person", account, amount: float, *, cause: str, source_bank: "BankAccount | None" = None
 ) -> float:
-    from .account.bank import BankAccount
-    from .account.brokerage import BrokerageAccount
     from .account.cash_reserve import CashReserve
-    from .account.fixed_income import FixedIncomeHolding
-    from .base_classes import TaxAdvantagedAccount
 
     if isinstance(account, CashReserve):
         raise TypeError("Cash reserves are funded at creation")
@@ -631,26 +627,8 @@ def _move_from_bank(
         want = min(amount - moved, bank.balance)
         if want <= 0.005:
             break
-        if isinstance(account, TaxAdvantagedAccount) or _is_529(account):
-            accepted = account.contribute(want, from_account=bank)
-            if accepted <= 0:
-                break
-            bank.withdraw(accepted)
-            moved += accepted
-            continue
-        bank.withdraw(want)
-        if isinstance(account, BrokerageAccount):
-            account.deposit(want)
-            kind = FlowKind.CONTRIBUTION
-        elif isinstance(account, FixedIncomeHolding):
-            account.buy(want)
-            kind = FlowKind.TRANSFER
-        elif isinstance(account, BankAccount):
-            account.deposit(want)
-            kind = FlowKind.TRANSFER
-        else:
-            account.deposit(want)
-            kind = FlowKind.TRANSFER
-        person.model.ledger.post(want, kind, from_account=bank, to_account=account, cause=cause, agent=person)
-        moved += want
+        accepted = account.fund_from_bank(bank, want, cause=cause, payer=person)
+        if accepted <= 0:
+            break
+        moved += accepted
     return moved

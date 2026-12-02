@@ -319,6 +319,11 @@ class Person(LifeModelAgent):
         return self.model.registries.jobs.get_items(self)
 
     @property
+    def accounts(self):
+        """Financial accounts titled to this owner."""
+        return self.model.registries.accounts.get_items(self)
+
+    @property
     def bank_accounts(self):
         """Get all bank accounts for this person from the registry"""
         return self.model.registries.bank_accounts.get_items(self)
@@ -442,6 +447,19 @@ class Person(LifeModelAgent):
         return self.model.registries.donor_advised_funds.get_items(self)
 
     @property
+    def benefits(self):
+        """Periodic benefit streams titled to this owner."""
+        return self.model.registries.benefits.get_items(self)
+
+    @property
+    def corporations(self):
+        return self.model.registries.corporations.get_items(self)
+
+    @property
+    def private_option_grants(self):
+        return self.model.registries.private_option_grants.get_items(self)
+
+    @property
     def pensions(self):
         """Get all pensions for this person from the registry"""
         return self.model.registries.pensions.get_items(self)
@@ -491,7 +509,7 @@ class Person(LifeModelAgent):
         """All personal debts serviced by the simulation (car loans, credit cards, student loans, home
         equity lines).
 
-        Mortgages are serviced through the owning ``Home`` and are not included here.
+        Use ``liabilities`` for the complete collection, including mortgages.
         """
         return [*self.car_loans, *self.credit_cards, *self.student_loans, *self.home_equity_lines]
 
@@ -713,8 +731,10 @@ class Person(LifeModelAgent):
 
     @property
     def all_tax_advantaged_accounts(self) -> list:
-        """All tax-advantaged accounts (HSA, Roth IRA, Traditional IRA) owned by this person."""
-        return [*self.hsas, *self.roth_iras, *self.traditional_iras, *self.canadian_deferred, *self.tfsas]
+        """Every tax-advantaged account titled to this owner."""
+        from ..base_classes import TaxAdvantagedAccount
+
+        return [account for account in self.accounts if isinstance(account, TaxAdvantagedAccount)]
 
     def remaining_401k_elective_room(self) -> float:
         """Remaining 402(g) elective-deferral room this year, aggregated across all jobs."""
@@ -1202,7 +1222,7 @@ class Person(LifeModelAgent):
         return self.model.registries.tfsas.get_items(self)
 
     def withdraw_from_canadian_deferred(self, amount: float, *, max_gross: float | None = None) -> float:
-        policy = getattr(self.model, "income_tax_policy", None)
+        policy = self.model.tax_policy_for(self)
         if getattr(policy, "estimate_registered_withholding", False):
             from decimal import Decimal
 
@@ -1219,12 +1239,30 @@ class Person(LifeModelAgent):
         )
 
     def withdraw_from_tax_free_accounts(self, amount: float) -> float:
-        return self._draw_to_bank(
-            [(account, account.withdraw) for account in self.tfsas],
-            amount,
-            FlowKind.WITHDRAWAL,
-            "TFSA withdrawal",
-        )
+        return self.draw_cash_source("tax_free", amount)
+
+    def accounts_for_draw(self, source: str):
+        return sorted((account for account in self.accounts if account.draw_source == source),
+                      key=lambda account: account.draw_order)
+
+    def draw_cash_source(
+        self, source: str, amount: float, *, max_reduction: float | None = None, kind: FlowKind | None = None,
+    ) -> float:
+        raised = 0.0
+        for account in self.accounts_for_draw(source):
+            remaining = amount - raised
+            if remaining <= 0 or (max_reduction is not None and max_reduction < 0.005):
+                break
+            if account.draw_balance <= 0 or (kind is not None and account.draw_kind != kind):
+                continue
+            before = account.balance
+            raised += self._draw_to_bank(
+                [(account, account.draw_cash)], remaining, account.draw_kind, account.draw_cause,
+                max_reduction=max_reduction,
+            )
+            if max_reduction is not None:
+                max_reduction = max(0.0, max_reduction - (before - account.balance))
+        return raised
 
     @property
     def traditional_iras(self):
@@ -1262,36 +1300,17 @@ class Person(LifeModelAgent):
     def redeem_fixed_income(self, amount: float, *, reserve: bool, max_reduction: float | None = None) -> float:
         """Redeem up to ``amount`` of cash from this person's reserve (or non-reserve) holdings into the
         bank (shortest maturity first). Returns the cash raised."""
-        holdings = sorted(
-            (h for h in self.fixed_income_holdings if h.reserve == reserve and h.redeemable > 0),
-            key=lambda h: (h.maturity or (9999, 12), h.name, h.unique_id),
-        )
-        return self._draw_to_bank(
-            [(h, h.redeem) for h in holdings],
+        return self.draw_cash_source(
+            "reserve" if reserve else "fixed_income",
             amount,
-            FlowKind.WITHDRAWAL,
-            "fixed-income redemption",
             max_reduction=max_reduction,
+            kind=FlowKind.WITHDRAWAL,
         )
 
     def draw_reserves(self, amount: float, *, max_reduction: float | None = None) -> float:
         """Move up to ``amount`` from emergency reserves into the primary bank: reserve bank accounts
         first, then reserve fixed-income holdings. Returns the cash raised."""
-        primary = self.primary_bank_account
-        reserves = [
-            a for a in self.bank_accounts if getattr(a, "reserve", False) and a.balance > 0 and a is not primary
-        ]
-        raised = self._draw_to_bank(
-            [(a, a.withdraw) for a in reserves],
-            amount,
-            FlowKind.TRANSFER,
-            "reserve draw",
-            max_reduction=max_reduction,
-        )
-        remaining_reduction = None if max_reduction is None else max(0.0, max_reduction - raised)
-        if amount - raised > 0 and (remaining_reduction is None or remaining_reduction >= 0.005):
-            raised += self.redeem_fixed_income(amount - raised, reserve=True, max_reduction=remaining_reduction)
-        return raised
+        return self.draw_cash_source("reserve", amount, max_reduction=max_reduction)
 
     def withdraw_from_roth_401ks(self, amount: float) -> float:
         """Withdraws money from Roth 401ks into the bank account.
@@ -1368,21 +1387,8 @@ class Person(LifeModelAgent):
         )
 
     def withdraw_from_brokerage_accounts(self, amount: float) -> float:
-        """Withdraws money from brokerage accounts into the bank account.
-
-        Accounts are looped explicitly rather than through ``_withdraw_sequence`` because each
-        account posts its own realized capital gains to the income ledger from its own tax lots;
-        a sequence of bound methods would discard the per-account identity that requires.
-
-        Returns:
-            float: Amount actually withdrawn.
-        """
-        return self._draw_to_bank(
-            [(account, account.withdraw) for account in self.brokerage_accounts],
-            amount,
-            FlowKind.SALE,
-            "brokerage sale",
-        )
+        """Sell taxable investments in waterfall order and credit their proceeds to cash."""
+        return self.draw_cash_source("brokerage", amount)
 
     @property
     def brokerage_balance(self) -> float:
@@ -1903,9 +1909,7 @@ class Person(LifeModelAgent):
 
     def _owned_financial_agents(self) -> list["LifeModelAgent"]:
         """All balance-holding accounts (bank, brokerage, IRAs, HSA, 401k) owned by this person."""
-        from ..base_classes import FinancialAccount
-
-        return [a for a in self.model.agents if isinstance(a, FinancialAccount) and getattr(a, "person", None) is self]
+        return list(self.accounts)
 
     def _step_up_taxable_basis(self):
         """Reset the basis of inherited taxable accounts to fair market value (IRC §1014).
@@ -2266,10 +2270,10 @@ class Person(LifeModelAgent):
             acct.remove()
         # Pensions and other benefits still owned by the deceased are life-only: they stop at death (a
         # survivor pension was already re-owned by the spouse in _settle_pensions_on_death).
-        from ..base_classes import Benefit
-
-        for benefit in [a for a in self.model.agents if isinstance(a, Benefit) and getattr(a, "person", None) is self]:
+        for benefit in list(self.benefits):
             benefit.remove()
+        for grant in list(self.private_option_grants):
+            grant.remove()
         # Drop the deceased from their family so no tax unit is built for them.
         if self in self.family.members:
             self.family.members.remove(self)

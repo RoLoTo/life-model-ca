@@ -254,6 +254,9 @@ class _SpecChecker:
         self.people = {p.id: p for p in spec.people}
         self.person_index = {p.id: i for i, p in enumerate(spec.people)}
 
+    def ontario_settings_for(self, person_id):
+        return self.spec.meta.ontario_settings_for(person_id, sole_person=len(self.people) == 1)
+
     def error(self, path: str, message: str, fix: str | None = None, code: str = "invalid") -> None:
         self.findings.append(Finding(ERROR, path, message, fix, code))
 
@@ -262,12 +265,15 @@ class _SpecChecker:
 
     def run(self) -> list[Finding]:
         self.check_ids()
-        tax = self.spec.meta.ontario_retirement_tax
-        if tax is not None:
+        taxpayers = set()
+        for tax in self.spec.meta.ontario_settings():
             if tax.owner is None and len(self.spec.people) != 1:
                 self.error("meta.ontario_retirement_tax.owner", "specify the taxpayer in a multi-person household")
-            elif tax.owner is not None and not any(p.id == tax.owner for p in self.spec.people):
+            elif tax.owner is not None and tax.owner not in self.people:
                 self.error("meta.ontario_retirement_tax.owner", "must name a person in the household")
+            if tax.owner in taxpayers:
+                self.error("meta.ontario_retirement_tax.owner", "configure one return policy per taxpayer")
+            taxpayers.add(tax.owner)
         self.check_start()
         self.check_states()
         self.check_births()
@@ -687,6 +693,8 @@ class _SpecChecker:
             path = f"corporations[{i}]"
             claim(corp.id, f"{path}.id")
             self.check_person_ref(corp.shareholder, f"{path}.shareholder")
+            if corp.shortfall_dividends_from is not None and self.ontario_settings_for(corp.shareholder) is None:
+                self.error(f"{path}.shortfall_dividends_from", "requires the shareholder's Ontario return policy")
             if corp.shortfall_dividends_from is not None and not shortfall_dividends:
                 self.error(f"{path}.shortfall_dividends_from", "Include corporate_dividend in the withdrawal order.")
             for name in ("payables", "operating_balances", "dividend_refunds"):
@@ -1161,7 +1169,7 @@ class _SpecChecker:
                     )
                 elif not isinstance(source, s.BankAccount) or source.reserve:
                     self.error(f"{path}.savings_policy.source_bank", "the source must be a non-reserve bank account.")
-            if policy.reserve_ontario_tax and self.spec.meta.ontario_retirement_tax is None:
+            if policy.reserve_ontario_tax and self.ontario_settings_for(p.id) is None:
                 self.error(f"{path}.savings_policy.reserve_ontario_tax", "requires the Ontario return policy")
         if p.cash_allocation is not None:
             self.check_cash_allocation(p, accounts, f"{path}.cash_allocation")
@@ -1174,10 +1182,7 @@ class _SpecChecker:
         assert policy is not None
         if person.savings_policy is not None:
             self.error(path, "use either cash_allocation or savings_policy for a person")
-        tax = self.spec.meta.ontario_retirement_tax
-        if policy.reserve_ontario_tax and (
-            tax is None or (tax.owner or (person.id if len(self.spec.people) == 1 else None)) != person.id
-        ):
+        if policy.reserve_ontario_tax and self.ontario_settings_for(person.id) is None:
             self.error(f"{path}.reserve_ontario_tax", "requires the owner's Ontario return policy")
         liability_ids = cash_allocation_liability_ids(self.spec.people, self.spec.events)
         opening_accounts = {account.id: account for account in person.accounts if account.id is not None}
@@ -1457,7 +1462,7 @@ class _SpecChecker:
         return None if base is None else base + relative.years
 
     def check_canadian_pensions(self, person, path: str) -> None:
-        if self.spec.meta.ontario_retirement_tax is None:
+        if self.ontario_settings_for(person.id) is None:
             self.error(f"{path}.canadian_pensions", "Canadian pensions need the Ontario return policy")
         if person.birth is None:
             birth_year, birth_month = self.start - person.age, 1
@@ -1989,7 +1994,7 @@ class _SpecChecker:
                 self.error(f"{path}.{field}", "must reference an owned account of the specified type")
             elif field == "bank" and item[2].reserve:
                 self.error(f"{path}.bank", "use the owner's available bank account")
-        if self.spec.meta.ontario_retirement_tax is None:
+        if self.ontario_settings_for(event.person) is None:
             self.error(path, "Canadian registered transactions need the Ontario return policy")
 
     def check_rrsp_contribution(self, event: s.RRSPContributeEvent, path: str, item_ids: dict) -> None:
@@ -2016,7 +2021,7 @@ class _SpecChecker:
                 self.error(
                     f"{path}.deduction_year", "supply owner-level rrsp_room and a limit for the elected deduction year"
                 )
-        if self.spec.meta.ontario_retirement_tax is None:
+        if self.ontario_settings_for(event.person) is None:
             self.error(path, "a dated RRSP deduction needs the Ontario return policy")
         if event.deduction_year < self.start:
             self.error(f"{path}.deduction_year", "start the projection in or before the elected tax year")

@@ -5,18 +5,14 @@
 
 """Standing allocation of spendable cash after bills."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import ROUND_DOWN, Decimal
 from typing import TYPE_CHECKING, ClassVar, Literal
 
-from .account.bank import BankAccount
-from .account.brokerage import BrokerageAccount
-from .account.canadian import CanadianTFSA
-from .account.fixed_income import FixedIncomeHolding
-from .base_classes import FinancialAccount, Investment, TaxAdvantagedAccount
 from .debt.liability import Liability
-from .dependents.plan529 import Plan529
 from .lifeevents import LifeEvents
 from .liquidity import CashAllocationLiquidity, Earmark, LiquidityForecast
 from .model import Event, EventKind, LifeModelAgent, snap_money
@@ -24,6 +20,8 @@ from .policies import available_cash_after_tax, cash_above_floor, move_from_bank
 from .tax.ontario_policy import OntarioRetirementPolicy
 
 if TYPE_CHECKING:
+    from .account.bank import BankAccount
+    from .base_classes import FinancialAccount
     from .people.person import Person
 
 
@@ -90,7 +88,7 @@ class CashAllocationPolicy:
             raise ValueError("An explicit cash allocation order must list each configured target id once")
 
 
-def _dated_reserves(person: "Person", when: date, reserves: list[CashAllocationReserve]) -> float:
+def _dated_reserves(person: Person, when: date, reserves: list[CashAllocationReserve]) -> float:
     return (
         sum(
             r.amount + planned_rrsp_cash_reserve(person, when.year, r.rrsp_fraction) for r in reserves if r.active(when)
@@ -115,7 +113,7 @@ def _liability_id(debt: Liability) -> str:
     return debt.allocation_id or f"liability-{debt.unique_id}"
 
 
-def _resolve(person: "Person", policy: CashAllocationPolicy):
+def _resolve(person: Person, policy: CashAllocationPolicy):
     if policy.targets is None:
         return [(CashAllocationTarget(id=_liability_id(debt)), debt) for debt in person.liabilities]
 
@@ -129,20 +127,7 @@ def _resolve(person: "Person", policy: CashAllocationPolicy):
         for debt in owner.liabilities
     }
     named.update(
-        {
-            a.spec_id: a
-            for a in (
-                *person.tfsas,
-                *person.brokerage_accounts,
-                *person.bank_accounts,
-                *person.fixed_income_holdings,
-                *person.traditional_iras,
-                *person.roth_iras,
-                *person.hsas,
-                *person.plan_529s,
-            )
-            if getattr(a, "spec_id", None) is not None
-        }
+        {account.spec_id: account for account in person.accounts if getattr(account, "spec_id", None)}
     )
     return [(target, named.get(target.id)) for target in policy.targets]
 
@@ -150,18 +135,10 @@ def _resolve(person: "Person", policy: CashAllocationPolicy):
 def _score(target: CashAllocationTarget, item, marginal_rate: float) -> float:
     if isinstance(item, Liability):
         return item.effective_rate_pct * (1 - item.deductible_share * marginal_rate)
-    if isinstance(item, BankAccount):
-        return item.expected_annual_yield_pct * (1 - marginal_rate)
-    if isinstance(item, BrokerageAccount):
-        return item.expected_growth_rate * (1 - target.taxable_fraction * marginal_rate)
-    if isinstance(item, Investment):
-        return item.expected_growth_rate
-    if isinstance(item, FixedIncomeHolding):
-        return item.expected_return_pct * (1 if item.tax_exempt else 1 - marginal_rate)
-    return 0.0
+    return item.allocation_rate(marginal_rate, target.taxable_fraction) if item is not None else 0.0
 
 
-def _cash_rate(person: "Person", cash: float, marginal_rate: float) -> float:
+def _cash_rate(person: Person, cash: float, marginal_rate: float) -> float:
     if cash <= 0:
         return 0.0
     weighted_rate = sum(
@@ -184,21 +161,17 @@ class _Candidate:
     reserves: float = 0.0
     reason: str | None = None
 
-    def balance(self, person: "Person") -> float:
+    def balance(self, person: Person) -> float:
         if self.target.source_bank is None:
             return person.usable_bank_balance
         return self.source.balance if self.source is not None and self.source is not self.item else 0.0
 
 
 def _eligible(item, timing: str) -> bool:
-    if timing == "year_start":
-        return isinstance(item, (TaxAdvantagedAccount, Plan529))
-    if timing == "year_end":
-        return isinstance(item, (BrokerageAccount, BankAccount, FixedIncomeHolding))
-    return isinstance(item, (Liability, CanadianTFSA, BrokerageAccount))
+    return timing in getattr(item, "allocation_timings", ())
 
 
-def _prepare(person: "Person", policy: CashAllocationPolicy, when: date, reserved: float, *, timing: str):
+def _prepare(person: Person, policy: CashAllocationPolicy, when: date, reserved: float, *, timing: str):
     sources = {b.spec_id: b for b in person.bank_accounts if not b.reserve and getattr(b, "spec_id", None)}
     candidates = []
     for target, item in _resolve(person, policy):
@@ -213,7 +186,7 @@ def _prepare(person: "Person", policy: CashAllocationPolicy, when: date, reserve
             isinstance(item, Liability) and item.prepay_capacity(when) <= 0
         ):
             candidate.reason = "at_capacity"
-        elif isinstance(item, CanadianTFSA) and item.remaining_contribution_room() < 0.01:
+        elif not isinstance(item, Liability) and item.allocation_capacity(when) < 0.01:
             candidate.reason = "no_room"
         else:
             candidate.reserves = _dated_reserves(person, when, target.reserves)
@@ -231,8 +204,8 @@ def _fund(person, candidate: _Candidate, when, available, rate, cash_rate) -> tu
         return 0.0, "below_cash"
     target, item = candidate.target, candidate.item
     capacity = target.amount_cap if target.amount_cap is not None else float("inf")
-    if isinstance(item, CanadianTFSA):
-        room = item.remaining_contribution_room()
+    if not isinstance(item, Liability):
+        room = item.allocation_capacity(when)
         if room < 0.01:
             return 0.0, "no_room"
         capacity = min(capacity, room)
@@ -271,7 +244,7 @@ class CashAllocationRunner(LifeModelAgent):
         schedule.month_end_callbacks.append(self.allocate)
 
     @classmethod
-    def for_model(cls, model, schedule: LifeEvents | None = None) -> "CashAllocationRunner":
+    def for_model(cls, model, schedule: LifeEvents | None = None) -> CashAllocationRunner:
         runner = getattr(model, "_cash_allocation_runner", None)
         if runner is None:
             if schedule is None:
@@ -280,7 +253,7 @@ class CashAllocationRunner(LifeModelAgent):
             model._cash_allocation_runner = runner
         return runner
 
-    def watch(self, person: "Person") -> None:
+    def watch(self, person: Person) -> None:
         if person not in self.people:
             self.people.append(person)
 
@@ -329,7 +302,7 @@ class CashAllocationRunner(LifeModelAgent):
             self.model.event_log.add(event)
 
     def tax_estimates(self, person, policy, when, cash, event, timing, *, fundable: bool, draft=None) -> float:
-        tax = getattr(person.model, "income_tax_policy", None)
+        tax = person.model.tax_policy_for(person)
         ontario = isinstance(tax, OntarioRetirementPolicy) and tax.owner is person
         if policy.reserve_ontario_tax and not ontario:
             raise ValueError("Reserving Ontario tax requires the owner's Ontario return policy")
@@ -415,7 +388,7 @@ class CashAllocationRunner(LifeModelAgent):
 
             reserved, target_reserves = reserve_for_targets()
             fundable = any(has_surplus(c, target_reserves) for c in candidates)
-            tax = getattr(person.model, "income_tax_policy", None)
+            tax = person.model.tax_policy_for(person)
             if (
                 fundable
                 and policy.reserve_ontario_tax

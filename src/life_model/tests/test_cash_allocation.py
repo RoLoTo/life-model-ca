@@ -1214,3 +1214,15 @@ class TestLiquidityReview(unittest.TestCase):
         built.model.step()
         self.assertEqual(fired, ["rescheduled"])
         self.assertNotIn(event, schedule.life_events)
+
+
+def test_owner_account_collection_includes_restricted_holdings():
+    raw = ontario(inputs())
+    raw["people"][0]["accounts"].append(
+        {"kind": "foreign_cash", "id": "dollars", "name": "Dollars", "currency": "USD", "units": 0, "cad_mark": 1}
+    )
+    built = build(raw)
+    account = built.items["dollars"]
+    assert account in account.owner.accounts
+    account.remove()
+    assert account not in account.owner.accounts

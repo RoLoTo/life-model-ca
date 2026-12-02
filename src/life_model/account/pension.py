@@ -352,6 +352,9 @@ class Pension(Benefit):
             return self.benefit_amount * (self.commencement_factor if self.commencement_factor is not None else 1.0)
         return 0.0
 
+    def forecast_recurring_cash(self) -> float:
+        return self.get_annual_benefit() / 12 if self.commencement_factor is not None and not self.paid_out else 0.0
+
     def pre_step(self):
         # Deposit the month's benefit and record it as ordinary (non-FICA) income once eligible.
         # This mirrors the SocialSecurity agent: benefit -> income ledger + cash. Nothing here reads
@@ -368,7 +371,7 @@ class Pension(Benefit):
             self.remaining_basis -= excluded
             self.stat_pension_income = snap_money(self.stat_pension_income + benefit)
             self.person.income.add(IncomeType.PENSION, benefit - excluded, source="pension")
-            self.person.receive_cash(benefit, source=f"{self.company} pension", kind=FlowKind.BENEFIT)
+            self.receive_payment(benefit, source=f"{self.company} pension")
 
     def on_year_end(self):
         # Service for a year worked at the sponsor (after the year's payroll, before the salary

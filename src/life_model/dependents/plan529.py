@@ -104,6 +104,14 @@ class Plan529(Investment):
         # Register with the model registry
         self.model.registries.plan_529s.register(owner, self)
 
+    allocation_timings = ("year_start",)
+
+    def fund_from_bank(self, bank, amount: float, *, cause: str, payer) -> float:
+        accepted = self.contribute(amount, from_account=bank)
+        if accepted > 0:
+            bank.withdraw(accepted)
+        return accepted
+
     def contribute(
         self, amount: float, *, from_account=None, source: str = "contribution from outside the model"
     ) -> float:

@@ -67,7 +67,7 @@ Builds: `LifeModel`.
 | `as_of` | string (optional) |  | — |  | Date the balances were read from statements (YYYY-MM or YYYY-MM-DD). Informational. |
 | `start_year` | integer | year | **required** | `LifeModel.start_year` | First simulated year. |
 | `end_year` | integer (optional) | year | — | `LifeModel.end_year` | Last simulated year (inclusive). Defaults to start_year + 50. |
-| `ontario_retirement_tax` | [OntarioRetirementTax](#ontarioretirementtax) (optional) |  | — |  | Ontario resident retirement-income policy and dated tax cash assumptions. |
+| `ontario_retirement_tax` | [OntarioRetirementTax](#ontarioretirementtax) \\| list[[OntarioRetirementTax](#ontarioretirementtax)] (optional) |  | — |  | Ontario retirement tax settings for each taxpayer. A single policy is also accepted. |
 | `start` | string (optional) | YYYY-MM | — | `LifeModel.start` | First simulated month (YYYY-MM), in start_year: a model started in October simulates three months of its first year. Defaults to January of start_year. |
 | `seed` | integer (optional) |  | — | `LifeModel.seed` | Random seed (stochastic economy and mortality draws). |
 | `scenario` | string (optional) |  | — | `LifeModel.scenario` | Named economic/regulatory scenario from life_model.config.scenarios (e.g. 'recession'). |

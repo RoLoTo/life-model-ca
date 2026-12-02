@@ -211,7 +211,7 @@ class BrokerageAccount(Investment):
         """True when the owner files under Canadian identical-property ACB pooling rules."""
         from ..tax.ontario_policy import OntarioRetirementPolicy
 
-        policy = getattr(self.model, "income_tax_policy", None)
+        policy = self.model.tax_policy_for(self.owner)
         return isinstance(policy, OntarioRetirementPolicy) and policy.owner is self.owner
 
     def _canadian_security_pool(self, security: str) -> tuple[float, float]:
@@ -346,6 +346,15 @@ class BrokerageAccount(Investment):
                 sec_units = sum(lot.units or 0.0 for lot in sec_lots)
                 unit_price = sec_val / sec_units if sec_units > 0 else 1.0
                 self.deposit(share, security=sec, units=share / unit_price)
+
+    draw_source = "brokerage"
+    draw_kind = FlowKind.SALE
+    draw_cause = "brokerage sale"
+    allocation_timings = ("month_end", "year_end")
+    allocation_kind = FlowKind.CONTRIBUTION
+
+    def allocation_rate(self, marginal_rate: float, taxable_fraction: float) -> float:
+        return self.expected_growth_rate * (1 - taxable_fraction * marginal_rate)
 
     def deposit(self, amount: float, *, security: str | None = None, units: float | None = None) -> bool:
         """Credit ``amount`` to the account as a new full-basis lot acquired this month.

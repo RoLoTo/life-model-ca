@@ -26,6 +26,7 @@ class Liability(LifeModelAgent, ABC):
     yearly_interest_rate: float
     _prepayment_kind = FlowKind.DEBT_SERVICE
     _prepayment_cause = "debt prepayment"
+    allocation_timings = ("month_end",)
 
     @property
     @abstractmethod
@@ -55,6 +56,11 @@ class Liability(LifeModelAgent, ABC):
     @abstractmethod
     def service_month(self) -> float:
         """Apply the scheduled monthly payment and return the amount paid."""
+
+    @property
+    def housing_bill_asset(self) -> "Asset | None":
+        """Asset whose regular housing bill includes this liability's payment."""
+        return None
 
     def forecast_monthly_payment(self, paid: float, *, days: int) -> float:
         """Estimate the next scheduled payment from this month's actual servicing."""

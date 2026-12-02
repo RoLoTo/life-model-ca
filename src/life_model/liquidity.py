@@ -11,8 +11,8 @@ from typing import NamedTuple
 
 from .account.bank import BankAccount
 from .account.cash_reserve import CashReserve
+from .base_classes import Benefit
 from .canada.payroll import YearToDate, monthly_pay
-from .canada.pensions import CanadianPension
 from .debt.terms import amortizing_payment, mortgage_rate_on_monthly_basis
 from .model import month_index, round_money
 from .tax.ontario import money
@@ -310,7 +310,7 @@ class LiquidityForecast:
         self.has_bridged_payoff = False
         self.dynamic_housing = False
         self.items = getattr(getattr(person.model, "household", None), "items", {})
-        tax = getattr(person.model, "income_tax_policy", None)
+        tax = person.model.tax_policy_for(person)
         tax = tax if getattr(tax, "owner", None) is person else None
         self._schedule_flows(schedule, tax, cache)
         if tax is not None:
@@ -342,9 +342,7 @@ class LiquidityForecast:
             getattr(job, "spec_id", None) or id(job): _JobPay.current(job) for job in person.jobs if not job.retired
         }
         retires = person.get_period_at_age(person.retirement_age)
-        pension_cash = sum(
-            pension.get_annual_benefit() / 12 for pension in person.pensions if pension.commencement_factor is not None
-        )
+        pension_cash = sum(benefit.forecast_recurring_cash() for benefit in person.benefits)
         contributed = {}
         base_spending = spending.month_base()
         category_costs = {
@@ -454,7 +452,7 @@ class LiquidityForecast:
 
         person = self.person
         unit = TaxUnit.for_member(person)
-        tax = getattr(person.model, "income_tax_policy", None)
+        tax = person.model.tax_policy_for(person)
         rates = FundingRates(ordinary=marginal, planned_ordinary=marginal, capital_gain=marginal / 2)
         if getattr(tax, "owner", None) is person:
             for year in range(self.when.year, _period(self.end)[0] + 1):
@@ -505,16 +503,9 @@ class LiquidityForecast:
             for occurrence in sorted(queued, key=lambda e: (e.stage != "pre_step", e.stage == "post_step", e.day or 1)):
                 source = getattr(occurrence, "spec_source", None)
                 pension = getattr(occurrence.event, "__self__", None)
-                if isinstance(pension, CanadianPension) and pension.owner is person and tax is not None:
+                if isinstance(pension, Benefit) and pension.owner is person:
                     on = occurrence.event_args[0]
-                    # Increases at age 75 can start partway through the calendar year.
-                    after_75 = (year, month) > (person.birth_year + 75, person.birth_month)
-                    key = (pension, year, after_75)
-                    if key not in cache:
-                        cache[key] = float(
-                            pension.monthly_payment(on, rate_year=tax.rate_year(year)) - pension.monthly_withholding
-                        )
-                    self.flows[index].append((on.day, -cache[key]))
+                    self.flows[index].append((on.day, -pension.forecast_cash(on)))
                 if source is None:
                     if isinstance(pension, CashReserve) and pension.owner is person:
                         self.flows[index].append(((occurrence.day or 1) - 0.5, -pension.balance))

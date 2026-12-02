@@ -362,7 +362,7 @@ class Home(Asset):
         sale_price = self.home_value
         if selling_cost_fixed < 0:
             raise ValueError("Fixed selling costs cannot be negative")
-        tax_policy = getattr(self.model, "income_tax_policy", None)
+        tax_policy = self.model.tax_policy_for(self.person)
         sale_exclusion = getattr(tax_policy, "home_sale_exclusion", None)
         if canadian_rental_sale:
             if self.ontario_rental is None or canadian_principal_residence or sale_exclusion is None:
@@ -428,7 +428,7 @@ class Home(Asset):
         )
         return net_proceeds
 
-    def make_monthly_payment(self) -> float:
+    def make_monthly_payment(self, *, debts=None) -> float:
         """Pay this month's housing costs: a twelfth of the year's home expenses and PMI, and one
         mortgage payment. Improvement spending accrues to the cost basis. ``year_payment`` holds the
         month's lines. Returns the cash paid."""
@@ -442,14 +442,14 @@ class Home(Asset):
             lines["pmi"] = pmi
         total = sum(lines.values())
         eligible_share = None
+        if debts is None:
+            debts = self.person.debt_service.by_housing_asset()[self]
         if self.mortgage is not None:
-            before = self.mortgage.principal
             eligible_share = self.mortgage.rental_eligible_share
-            interest_before = self.mortgage.interest_paid_this_year
-            paid = self.mortgage.service_month()
+        for _, paid, interest, before, _ in self.person.debt_service.service_month_detail(debts):
             if before > 0:
                 lines["mortgage"] = paid
-                lines["mortgage_interest"] = self.mortgage.interest_paid_this_year - interest_before
+                lines["mortgage_interest"] = interest
                 lines["mortgage_principal_before"] = before
             total += paid
         if self.ontario_rental is not None:
@@ -1016,7 +1016,7 @@ class Mortgage(Loan):
                 else eligible_share_before
             )
             elig_due = (Decimal(str(interest_due)) * share).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-            policy = getattr(self.model, "income_tax_policy", None)
+            policy = self.model.tax_policy_for(self.person)
             if elig_due > 0 and policy is not None and hasattr(policy, "record_rental_interest"):
                 policy.record_rental_interest(
                     when, f"rental-mortgage-maturity:{self.unique_id}:{when.isoformat()}", elig_due
@@ -1060,8 +1060,8 @@ class Mortgage(Loan):
             return 0.0
         home = getattr(self, "home", None)
         rental = home.ontario_rental if home is not None and not home.sold else None
-        policy = getattr(getattr(self, "model", None), "income_tax_policy", None)
-        if policy is not None:
+        policy = self.model.tax_policy_for(self.person) if self.person is not None else None
+        if policy is not None or getattr(self.model, "income_tax_policy", None) is not None:
             if rental is None or getattr(policy, "owner", None) is not self.person:
                 return 0.0
             share = self.rental_eligible_share
@@ -1349,6 +1349,10 @@ class Mortgage(Loan):
     @property
     def secured_by(self) -> Home | None:
         return getattr(self, "home", None)
+
+    @property
+    def housing_bill_asset(self) -> Asset | None:
+        return self.home
 
     @property
     def _sale_payoff_label(self) -> str:

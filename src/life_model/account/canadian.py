@@ -116,7 +116,7 @@ def withdraw_registered(
             accounts = owner.canadian_deferred if deferred else owner.tfsas
             spare = D(str(snap_money(sum(a.balance for a in accounts) - floor))).quantize(D(".01"), rounding=ROUND_DOWN)
             amount = min(amount, max(D(0), spare))
-    policy = getattr(account.model, "income_tax_policy", None)
+    policy = account.model.tax_policy_for(account.owner)
     if deferred and getattr(policy, "owner", None) is not owner:
         raise ValueError("A withdrawal from a Canadian deferred account needs the Ontario return policy")
     if taxable_income_target is not None:
@@ -288,7 +288,7 @@ class RRSPContributionRoom(LifeModelAgent):
             return self.computed_additions[year]
         if year not in self.annual_dollar_limits:
             return D(0)
-        policy = getattr(self.model, "income_tax_policy", None)
+        policy = self.model.tax_policy_for(self.owner)
         prior_year = year - 1
         if policy is None or prior_year not in policy.returns:
             raise ValueError(f"RRSP room for {year} requires settled {prior_year} Ontario earned income")
@@ -312,7 +312,7 @@ class RRSPContributionRoom(LifeModelAgent):
         if year == start:
             return base
         if policy is None:
-            policy = getattr(self.model, "income_tax_policy", None)
+            policy = self.model.tax_policy_for(self.owner)
         deductions = policy.rrsp_deductions if policy is not None else {}
         limit = base
         for target in range(start + 1, year + 1):
@@ -329,7 +329,7 @@ class RRSPContributionRoom(LifeModelAgent):
         if not fraction:
             return D(0)
         if policy is None:
-            policy = getattr(self.model, "income_tax_policy", None)
+            policy = self.model.tax_policy_for(self.owner)
         limit = self.deduction_limit_for(deduction_year, policy)
         if limit is None:
             raise ValueError(f"No RRSP deduction limit is available for {deduction_year}")
@@ -340,7 +340,7 @@ class RRSPContributionRoom(LifeModelAgent):
     def forecast_contribution(self, deduction_year: int, payment_year: int, fraction: Decimal) -> Decimal:
         """Quote a scheduled cash request, using the annual cap for additions still unknown."""
         year = self.model.year
-        policy = self.model.income_tax_policy
+        policy = self.model.tax_policy_for(self.owner)
         available = self.available
         limit = self.deduction_limit_for(min(year, deduction_year), policy)
         if limit is None:
@@ -416,6 +416,8 @@ class CanadianRetirementAccount(TaxAdvantagedAccount):
     def kind(self) -> str:
         return "RRIF" if self.rrif_since is not None else "RRSP"
 
+    allocation_timings = ()
+
     def contribute(self, amount: float, **kwargs) -> float:
         if amount > 0:
             raise ValueError("Use a dated RRSP contribution with an explicit deduction year")
@@ -453,7 +455,7 @@ class CanadianRetirementAccount(TaxAdvantagedAccount):
             or when.year > self.owner_birth.year + 71
         ):
             raise ValueError("The contribution needs an eligible RRSP with owner-level room")
-        policy = getattr(self.model, "income_tax_policy", None)
+        policy = self.model.tax_policy_for(self.owner)
         if policy is None or getattr(policy, "owner", None) is not self.owner:
             raise ValueError("RRSP deductions require the owner's Ontario return policy")
         if room_fraction is not None:
@@ -559,6 +561,13 @@ class TFSAContributionRoom(LifeModelAgent):
 
 class CanadianTFSA(TaxAdvantagedAccount):
     """Tax-free withdrawals and a shared owner-level contribution limit."""
+
+    draw_source = "tax_free"
+    draw_cause = "TFSA withdrawal"
+    allocation_timings = ("month_end", "year_start")
+
+    def allocation_capacity(self, when: date) -> float:
+        return self.remaining_contribution_room()
 
     limit_group = "tfsa"
     STEP_PRIORITY: ClassVar[dict[str, int]] = {"step": -10}

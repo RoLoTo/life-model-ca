@@ -1,17 +1,15 @@
 """Dated Canada Pension Plan retirement and Old Age Security payments."""
 
-from calendar import monthrange
 from datetime import date
 from decimal import Decimal
 
-from ..ledger import FlowKind
-from ..lifeevents import LifeEvent
-from ..model import Event, EventKind, LifeModelAgent, month_index
+from ..base_classes import Benefit
+from ..model import Event, EventKind, month_index
 from ..tax.ontario import money
 from .rates import ontario_rates
 
 
-class CanadianPension(LifeModelAgent):
+class CanadianPension(Benefit):
     """A monthly Canadian pension whose starting entitlement is supplied by the claimant."""
 
     STATS_OWNED = frozenset({"stat_pension_income"})
@@ -36,8 +34,7 @@ class CanadianPension(LifeModelAgent):
             raise ValueError("Invalid pension payment day, indexation or withholding")
         if monthly_amount <= 0:
             raise ValueError("The pension needs a positive monthly benefit")
-        super().__init__(owner.model)
-        self.owner = owner
+        super().__init__(owner, f"{kind.upper()} retirement payment")
         self.kind = kind
         self.starts = starts
         self.monthly_amount = monthly_amount
@@ -55,20 +52,35 @@ class CanadianPension(LifeModelAgent):
             amount *= 1 + ontario_rates(rate_year).oas_age_75_increase
         return money(amount)
 
+    def is_eligible(self) -> bool:
+        return not self.owner.is_deceased and (self.model.year, self.model.month) >= self.starts
+
+    def get_annual_benefit(self) -> float:
+        if not self.is_eligible():
+            return 0.0
+        year = self.model.year
+        policy = self.model.tax_policy_for(self.owner)
+        return float(12 * self.monthly_payment(date(year, self.model.month, 1), rate_year=policy.rate_year(year)))
+
+    def forecast_cash(self, when: date) -> float:
+        if self.owner.is_deceased or (when.year, when.month) < self.starts:
+            return 0.0
+        policy = self.model.tax_policy_for(self.owner)
+        return float(self.monthly_payment(when, rate_year=policy.rate_year(when.year)) - self.monthly_withholding)
+
     def pay(self, when: date) -> None:
-        if self.owner.is_deceased:
+        if not self.is_eligible():
             return
-        policy = getattr(self.model, "income_tax_policy", None)
+        policy = self.model.tax_policy_for(self.owner)
         if getattr(policy, "owner", None) is not self.owner:
             raise ValueError("Canadian pensions require the owner's Ontario income tax policy")
         amount = self.monthly_payment(when, rate_year=policy.rate_year(when.year))
         token = f"canadian-pension:{self.kind}:{when.isoformat()}"
         policy.record_pension(when, token, self.kind, amount, self.monthly_withholding)
         net = amount - self.monthly_withholding
-        self.owner.receive_cash(
+        self.receive_payment(
             float(net),
             source=self.kind.upper(),
-            kind=FlowKind.BENEFIT,
             cause=f"{self.kind.upper()} retirement benefit paid on {when.isoformat()}",
         )
         self.stat_pension_income += float(amount)
@@ -85,14 +97,5 @@ class CanadianPension(LifeModelAgent):
             )
         )
 
-    def payment_events(self) -> list[LifeEvent]:
-        first = max((self.model.start_year, self.model.start_month), self.starts)
-        events = []
-        for year in range(first[0], self.model.end_year + 1):
-            for month in range(first[1] if year == first[0] else 1, 13):
-                day = min(self.pay_day, monthrange(year, month)[1])
-                when = date(year, month, day)
-                event = LifeEvent(year, f"{self.kind.upper()} retirement payment", self.pay, when, month=month, day=day)
-                event.same_day_priority = -6
-                events.append(event)
-        return events
+    def payment_events(self):
+        return self.monthly_payment_events(self.starts, self.pay_day, self.pay, priority=-6)

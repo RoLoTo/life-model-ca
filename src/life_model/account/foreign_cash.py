@@ -55,7 +55,7 @@ class ForeignCash(FinancialAccount):
 
     @property
     def tax_pool(self):
-        policy = getattr(self.model, "income_tax_policy", None)
+        policy = self.model.tax_policy_for(self.owner)
         return getattr(policy, "foreign_cash_pool", None) if getattr(policy, "owner", None) is self.owner else None
 
     def move_units(

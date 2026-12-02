@@ -120,7 +120,8 @@ fixtures use only synthetic names (a test enforces an allowlist).
   An opt-in liquidity forecast protects cash through scheduled bills and earmarks. The optional taxable year-end
   target runs at priority 15 with a fresh tax holdback. See [the design notes](docs/design.md#cash-flow).
 - **Ontario path.** `OntarioRetirementPolicy` plugs into the same taxpayer and
-  ledger. Canadian working income, accounts, FX pooling, housing conversions
+  ledger. Each configured Ontario taxpayer has their own policy and balances. Canadian working
+  income, accounts, FX pooling, housing conversions
   and corporate rules live in the Canadian modules. The regular household spec
   owns dates and scenario assumptions. For a full example and supported scope,
   see [examples/canada/README.md](examples/canada/README.md).
@@ -138,7 +139,8 @@ fixtures use only synthetic names (a test enforces an allowlist).
   undeclared writes).
 - **Liabilities.** `Loan` and `RevolvingDebt` share the `Liability` interface
   (`debt/liability.py`). `Person.liabilities` includes every registered debt and mortgage.
-  Monthly settlement uses `Person.all_debts` and services each mortgage through its home.
+  Monthly settlement services that collection by billing asset, including mortgage payments that
+  belong on housing bills.
 - **Config.** Financial constants live in `src/life_model/config/data/financial_defaults.yaml`
   (loaded with `importlib.resources`, so it works from an installed wheel and any working
   directory), validated by Pydantic models in `config/models.py`. Each `LifeModel` owns a

@@ -117,6 +117,8 @@ class CashReserve(FinancialAccount):
         raise ValueError("Set the reserve amount at creation")
 
     def _release(self) -> None:
+        if self.owner.is_deceased:
+            return
         self._accrue_through(self.release_on)
         amount = super().withdraw(self.balance)
         self.owner.receive_cash(amount, kind=FlowKind.TRANSFER, from_account=self, cause=f"Release {self.name}")

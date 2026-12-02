@@ -70,6 +70,8 @@ class Corporation(LifeModelAgent, CashFundingSource):
         self.name = name
         self.fiscal_year_end_month = fiscal_year_end_month
         self.shareholder = shareholder
+        if shareholder is not None:
+            self.model.registries.corporations.register(shareholder, self)
         self.shortfall_dividends_from = shortfall_dividends_from
         self.active_tax_rate_pct = active_tax_rate_pct
         self.active_tax_rates: dict[int, Decimal | None] = {}
@@ -268,7 +270,7 @@ class Corporation(LifeModelAgent, CashFundingSource):
         ei_insurable: bool,
         remits_on: date,
     ) -> str:
-        policy = getattr(self.model, "income_tax_policy", None)
+        policy = self.model.tax_policy_for(recipient)
         if recipient is not self.shareholder or getattr(policy, "owner", None) is not recipient:
             raise ValueError("Corporate payroll requires the shareholder's Ontario return policy")
         if recipient.is_deceased:
@@ -311,7 +313,7 @@ class Corporation(LifeModelAgent, CashFundingSource):
         key = f"payroll:{reference}" if reference is not None else f"payroll:{recipient.unique_id}:{payday.isoformat()}"
         if key in self.payables:
             raise ValueError(f"Duplicate salary: {key}")
-        policy = getattr(self.model, "income_tax_policy", None)
+        policy = self.model.tax_policy_for(recipient)
         if getattr(policy, "record_payroll", None) is not None:
             policy.validate_payroll(recipient, payday, key, pay=pay)
         self._redeem_for(pay.net, payday, f"fund {key}")
@@ -419,7 +421,7 @@ class Corporation(LifeModelAgent, CashFundingSource):
         redeem_investments: bool = False,
     ) -> Decimal:
         """Pay a dividend and return the cash transferred."""
-        policy = getattr(self.model, "income_tax_policy", None)
+        policy = self.model.tax_policy_for(recipient)
         if recipient is not self.shareholder or getattr(policy, "owner", None) is not recipient:
             raise ValueError("Corporate dividends require the shareholder's Ontario return policy")
         if recipient.is_deceased or amount <= 0:
@@ -664,12 +666,12 @@ class Corporation(LifeModelAgent, CashFundingSource):
         return event
 
 
-def _shortfall_corporations(model, owner, on: date):
+def _shortfall_corporations(owner, on: date):
     return sorted(
         (
             corp
-            for corp in model.agents
-            if isinstance(corp, Corporation) and corp.shareholder is owner and corp.allows_shortfall_dividends(on)
+            for corp in owner.corporations
+            if corp.allows_shortfall_dividends(on)
         ),
         key=lambda corp: (str(getattr(corp, "spec_id", "")), corp.name, corp.unique_id),
     )
@@ -677,27 +679,25 @@ def _shortfall_corporations(model, owner, on: date):
 
 def shortfall_dividend_capacity(members, on: date) -> Decimal:
     """Dividend capacity of the corporations that fund the household's shortfalls."""
-    model = members[0].model
-    owner = getattr(getattr(model, "income_tax_policy", None), "owner", None)
-    if owner is None or owner not in members:
-        return Decimal(0)
-    return sum((corp.dividend_capacity(on) for corp in _shortfall_corporations(model, owner, on)), Decimal(0))
+    return sum((corp.dividend_capacity(on) for _, corp in _dividend_sources(members, on)), Decimal(0))
+
+
+def _dividend_sources(members, on):
+    for owner in sorted(members, key=lambda person: (person.name, person.unique_id)):
+        if owner.is_deceased or owner.model.tax_policy_for(owner) is None:
+            continue
+        yield from ((owner, corp) for corp in _shortfall_corporations(owner, on))
 
 
 def fund_shortfall_with_dividends(members, on: date, amount: float, reference: str) -> float:
     """Raise up to a dated household shortfall from opted-in corporations."""
-    model = members[0].model
-    owner = getattr(getattr(model, "income_tax_policy", None), "owner", None)
-    if owner is None or owner not in members or owner.is_deceased:
-        return 0.0
-    bank = owner.primary_bank_account
-    if bank is None or bank.reserve:
-        return 0.0
     wanted = cents(Decimal(str(amount)))
     remaining = wanted
-    for corp in _shortfall_corporations(model, owner, on):
+    for owner, corp in _dividend_sources(members, on):
         if remaining <= 0:
             break
+        if owner.primary_bank_account is None or owner.primary_bank_account.reserve:
+            continue
         remaining -= corp.pay_dividend(
             owner,
             on,

@@ -48,7 +48,7 @@ class PrivateShareHolding(FinancialAccount):
         settlement_fx: Decimal | None,
         settles_on: date,
     ) -> "ShareSaleReceivable":
-        policy = getattr(self.model, "income_tax_policy", None)
+        policy = self.model.tax_policy_for(self.owner)
         if policy is None or policy.owner is not self.owner:
             raise ValueError("Private share sales require the owner's Ontario return policy")
         policy.validate_event(on, sale_id)
@@ -135,7 +135,7 @@ class ShareSaleReceivable(FinancialAccount):
         super().__init__(owner, float(balance))
 
     def settle(self) -> None:
-        if self.settled:
+        if self.owner.is_deceased or self.settled:
             return
         if (self.model.year, self.model.month) != (self.settles_on.year, self.settles_on.month):
             raise ValueError("The share proceeds must settle in their scheduled month")

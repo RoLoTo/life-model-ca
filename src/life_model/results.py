@@ -186,13 +186,24 @@ class RunResult:
         """A result reading ``model`` (frames are built on first use)."""
         from .model import MoneyStat
 
-        policy = getattr(model, "income_tax_policy", None)
-        canadian_returns = getattr(policy, "returns", {})
-        opening_tax = getattr(policy, "opening_balances", {})
+        policies = list(model.ontario_taxpayers.values())
+        canadian_returns = sorted(
+            (
+                {**entry.to_record(), **({"owner_spec_id": policy.owner.spec_id} if len(policies) > 1 else {})}
+                for policy in policies
+                for entry in policy.returns.values()
+            ),
+            key=lambda entry: (entry["year"], entry.get("owner_spec_id", "")),
+        )
+        opening_tax = [
+            {**entry.to_record(), **({"owner": policy.owner.spec_id} if len(policies) > 1 else {})}
+            for policy in policies
+            for entry in policy.opening_balances.values()
+        ]
         result = cls(
             tax_returns=model.tax_returns,
-            canadian_tax_returns=[canadian_returns[year].to_record() for year in sorted(canadian_returns)],
-            canadian_opening_tax=[entry.to_record() for entry in opening_tax.values()],
+            canadian_tax_returns=canadian_returns,
+            canadian_opening_tax=opening_tax,
             seed=model.initial_seed if model.initial_seed is not None else getattr(model, "_seed", None),
             spec=spec,
             deflators={year: model.economy.cumulative_inflation(year) for year in model.simulated_years},

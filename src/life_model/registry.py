@@ -209,6 +209,11 @@ class ModelRegistries:
     """Container for all registries in a model"""
 
     def __init__(self):
+        # Account ownership is updated by FinancialAccount.person, including estate transfers.
+        self.accounts = PersonRegistry()
+        self.benefits = PersonRegistry()
+        self.private_option_grants = PersonRegistry()
+        self.corporations = PersonRegistry()
         self.bank_accounts = BankAccountRegistry()
         self.brokerage_accounts = BrokerageAccountRegistry()
         self.hsa_accounts = HSARegistry()
@@ -248,6 +253,9 @@ class ModelRegistries:
         for registry in self.iter_registries():
             registry.clear(owner)
         self.trusts.clear(owner)
+        self.accounts.clear(owner)
+        self.benefits.clear(owner)
+        self.private_option_grants.clear(owner)
 
     def iter_registries(self) -> list[Registry]:
         """All registries in the container, for owner-agnostic bulk operations."""

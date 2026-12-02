@@ -107,6 +107,23 @@ class TestLiability(unittest.TestCase):
         self.assertCountEqual(self.owner.liabilities, [card, self.mortgage])
         self.assertTrue(all(isinstance(debt, Liability) for debt in self.owner.liabilities))
 
+    def test_common_service_includes_multiple_mortgages_and_other_loans(self):
+        inputs = capped_inputs()
+        person = inputs["people"][0]
+        second = deepcopy(person["housing"][0])
+        second.update(id="second-home", name="Second home")
+        person["housing"].append(second)
+        built = build_household(spec_of(inputs), config=fixture_config())
+        owner = built.people["alex"]
+        loan = CarLoan(owner, original_amount=2000, term_months=12, rate_pct=6)
+        entries = owner.debt_service.service_month_detail()
+        self.assertCountEqual(
+            [entry[0] for entry in entries], [loan, *(home.mortgage for home in owner.homes)]
+        )
+        for debt, paid, interest, before, after in entries:
+            self.assertEqual(debt.payments_made, 1)
+            self.assertAlmostEqual(before - after, paid - interest, places=2)
+
     def test_dated_bridge_prepayment_accrues_through_payment_date(self):
         debt = DatedBridgeLine(
             self.owner,

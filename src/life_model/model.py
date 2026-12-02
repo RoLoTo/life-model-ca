@@ -705,6 +705,7 @@ class LifeModel(mesa.Model):
 
         # Initialize registries
         self.registries = ModelRegistries()
+        self.ontario_taxpayers = {}
         if end_year is None:
             end_year = start_year + 50
         self.start_year = start_year
@@ -781,6 +782,13 @@ class LifeModel(mesa.Model):
                 },
                 tables={"Ledger": list(LEDGER_COLUMNS)},
             )
+
+    def tax_policy_for(self, person):
+        """The policy that owns this person's tax ledger."""
+        if self.ontario_taxpayers:
+            return self.ontario_taxpayers.get(person)
+        policy = getattr(self, "income_tax_policy", None)
+        return policy if getattr(policy, "owner", person) is person else None
 
     @classmethod
     def stat_names(cls) -> frozenset[str]:

@@ -169,6 +169,17 @@ class BankAccount(FinancialAccount):
     def interest_rate(self, value: float | None) -> None:
         self._interest_rate_override = value
 
+    @property
+    def draw_source(self) -> str | None:
+        return "reserve" if self.reserve and self is not self.owner.primary_bank_account else None
+
+    draw_kind = FlowKind.TRANSFER
+    draw_cause = "reserve draw"
+    allocation_timings = ("year_end",)
+
+    def allocation_rate(self, marginal_rate: float, taxable_fraction: float) -> float:
+        return self.expected_annual_yield_pct * (1 - marginal_rate)
+
     def funding_quotes(self, when, rates):
         source = "reserve" if self.reserve else "bank"
         return (FundingQuote(source, self.balance, self.expected_annual_yield_pct * (1 - rates.ordinary)),)

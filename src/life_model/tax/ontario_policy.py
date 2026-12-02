@@ -38,7 +38,7 @@ _BROKERAGE_DIVIDEND_SOURCES = (
 
 def cash_reserve_for_owner(owner) -> Decimal:
     """Return cash the Ontario taxpayer needs to keep for outstanding and projected tax."""
-    policy = getattr(owner.model, "income_tax_policy", None)
+    policy = owner.model.tax_policy_for(owner)
     if not isinstance(policy, OntarioRetirementPolicy) or policy.owner is not owner:
         raise ValueError("Reserving Ontario tax requires the owner's Ontario return policy")
     return policy.cash_reserve_for_tax()
@@ -213,7 +213,7 @@ class OntarioRetirementPolicy:
         if track_foreign_cash_gains:
             from ..account.foreign_cash import ForeignCash
 
-            accounts = [item for item in model.agents if isinstance(item, ForeignCash) and item.owner is owner]
+            accounts = [item for item in owner.accounts if isinstance(item, ForeignCash)]
             if any(account.units and account.opening_cad_basis is None for account in accounts):
                 raise ValueError("USD cash tax tracking requires a CAD cost basis for each positive opening balance")
             self.foreign_cash_pool = ForeignCashTaxPool(
@@ -238,7 +238,11 @@ class OntarioRetirementPolicy:
             raise ValueError("Opening tax must be a prior-year amount in cents with a future settlement")
         owner.taxes_owed += float(sum(max(_ZERO, e.balance) for e in self.opening_balances.values()))
         owner.tax_refund_due += float(sum(max(_ZERO, -e.balance) for e in self.opening_balances.values()))
-        model.income_tax_policy = self
+        if owner in model.ontario_taxpayers:
+            raise ValueError("Configure one Ontario return policy per taxpayer")
+        model.ontario_taxpayers[owner] = self
+        if len(model.ontario_taxpayers) == 1:
+            model.income_tax_policy = self
         if schedule is None:
             schedule = LifeEvents(model)
         for entry in self.opening_balances.values():
@@ -668,7 +672,7 @@ class OntarioRetirementPolicy:
                     eligible += amount
             elif entry.income_type == IncomeType.INTEREST:
                 booked_interest += amount
-            else:
+            elif entry.income_type != IncomeType.PENSION:
                 raise ValueError(f"Unsupported Ontario income: {entry.income_type.value} ({source})")
             gross += amount
         if age >= 65:
@@ -802,8 +806,8 @@ class OntarioRetirementPolicy:
 
     def forecast_funding_rates(self, year, ordinary_target, total_target, fallback):
         """Approximate draw taxes at the plan's registered-income and full-income thresholds."""
-        from ..cash_funding import FundingRates
         from ..canada.pensions import CanadianPension
+        from ..cash_funding import FundingRates
 
         rate_year = self.rate_year(year)
         age = self.owner.age_in(year)
@@ -815,8 +819,8 @@ class OntarioRetirementPolicy:
             dividends = max(_ZERO, total_target - ordinary) / multiple
             oas = sum((
                 pension.monthly_payment(date(year, month, 1), rate_year=rate_year)
-                for pension in self.owner.model.agents
-                if isinstance(pension, CanadianPension) and pension.owner is self.owner and pension.kind == "oas"
+                for pension in self.owner.benefits
+                if isinstance(pension, CanadianPension) and pension.kind == "oas"
                 for month in range(1, 13) if (year, month) >= pension.starts
             ), _ZERO)
 

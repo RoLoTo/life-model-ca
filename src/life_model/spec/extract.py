@@ -241,11 +241,8 @@ class _Extractor:
                 return floors
         return None
 
-    def meta(self) -> s.Meta:
-        src = self.source_meta
-        tax = src.ontario_retirement_tax if src is not None else None
-        policy = getattr(self.model, "income_tax_policy", None)
-        if self.stepped and tax is not None:
+    def opening_ontario_tax(self, tax, policy):
+        if self.stepped:
             outstanding = {}
             for entry in policy.tax_settlements():
                 balance = entry.balance - entry.amount_settled
@@ -267,6 +264,21 @@ class _Extractor:
                     "opening_allocation_marginal_rate": rate,
                 }
             )
+        return tax
+
+    def meta(self) -> s.Meta:
+        src = self.source_meta
+        tax = src.ontario_retirement_tax if src is not None else None
+        if isinstance(tax, list):
+            tax = [
+                self.opening_ontario_tax(item, policy)
+                for item in tax
+                for owner, policy in self.model.ontario_taxpayers.items()
+                if owner.spec_id == item.owner and not owner.is_deceased
+            ]
+        elif tax is not None:
+            (policy,) = self.model.ontario_taxpayers.values()
+            tax = self.opening_ontario_tax(tax, policy)
         return s.Meta(
             ontario_retirement_tax=tax,
             name=src.name if src is not None else "household",
@@ -323,8 +335,8 @@ class _Extractor:
                 monthly_withholding=pension.monthly_withholding,
                 pay_day=pension.pay_day,
             )
-            for pension in self.model.agents
-            if isinstance(pension, CanadianPension) and pension.owner is person
+            for pension in person.benefits
+            if isinstance(pension, CanadianPension)
         )
         return sorted(pensions, key=lambda pension: pension.kind)
 
@@ -644,7 +656,7 @@ class _Extractor:
             available += room.earned_income_addition(year)
         deduction_limits = dict(room.deduction_limits)
         if room.annual_dollar_limits:
-            policy = getattr(self.model, "income_tax_policy", None)
+            policy = self.model.tax_policy_for(person)
             current_limit = room.deduction_limit_for(year, policy)
             if current_limit is not None:
                 claimed = policy.rrsp_deductions.get(year, Decimal(0)) if policy is not None else Decimal(0)
@@ -676,7 +688,7 @@ class _Extractor:
         from ..account.cash_reserve import CashReserve
         from ..account.foreign_cash import ForeignCash
         from ..account.inherited import InheritedPretaxAccount
-        from ..account.private_options import PendingPrivateShares, PrivateOptionGrant
+        from ..account.private_options import PendingPrivateShares
         from ..account.private_shares import PrivateShareHolding, ShareSaleReceivable
         from ..insurance.annuity import AnnuityType
 
@@ -702,9 +714,7 @@ class _Extractor:
                     joint=getattr(bank, "joint_owner", None) is not None,
                 )
             )
-        foreign = [
-            account for account in self.model.agents if isinstance(account, ForeignCash) and account.owner is person
-        ]
+        foreign = [account for account in person.accounts if isinstance(account, ForeignCash)]
         pool = foreign[0].tax_pool if foreign else None
         units_left, basis_left = (pool.units, pool.cad_basis) if pool is not None else (0, 0)
         for account in foreign:
@@ -724,8 +734,8 @@ class _Extractor:
                     opening_cad_basis=basis,
                 )
             )
-        for account in self.model.agents_by_type.get(CashReserve, ()):
-            if account.owner is person and account.balance > 0:
+        for account in person.accounts:
+            if isinstance(account, CashReserve) and account.balance > 0:
                 out.append(
                     s.CashReserveAccount(
                         kind="cash_reserve",
@@ -737,11 +747,11 @@ class _Extractor:
                     )
                 )
         pending_by_holding: dict[int, list[PendingPrivateShares]] = {}
-        for agent in self.model.agents:
-            if isinstance(agent, PendingPrivateShares) and agent.owner is person and not agent.issued:
+        for agent in person.accounts:
+            if isinstance(agent, PendingPrivateShares) and not agent.issued:
                 pending_by_holding.setdefault(agent.holding.unique_id, []).append(agent)
-        for agent in self.model.agents:
-            if isinstance(agent, PrivateShareHolding) and agent.owner is person:
+        for agent in person.accounts:
+            if isinstance(agent, PrivateShareHolding):
                 quantity = agent.issued_quantity
                 basis = agent.pool.cost_for(quantity)
                 out.append(
@@ -769,7 +779,7 @@ class _Extractor:
                         )
                     )
                     basis = total_basis
-            if isinstance(agent, ShareSaleReceivable) and agent.owner is person and not agent.settled:
+            if isinstance(agent, ShareSaleReceivable) and not agent.settled:
                 out.append(
                     s.ShareSaleReceivableAccount(
                         kind="share_sale_receivable",
@@ -783,23 +793,22 @@ class _Extractor:
                         settlement_fx=agent.settlement_fx,
                     )
                 )
-        for agent in self.model.agents:
-            if isinstance(agent, PrivateOptionGrant) and agent.owner is person:
-                out.append(
-                    s.PrivateOptionAccount(
-                        kind="private_options",
-                        id=self.item_id(agent),
-                        name=agent.name,
-                        holding=self.item_id(agent.holding),
-                        quantity=agent.quantity,
-                        strike_price=agent.strike_price,
-                        currency=agent.currency,
-                        expires_on=agent.expires_on,
-                        exercised=agent.exercised,
-                        expired=agent.expired,
-                        blackouts=[s.OptionBlackout(start=start, end=end) for start, end in agent.blackouts],
-                    )
+        for agent in person.private_option_grants:
+            out.append(
+                s.PrivateOptionAccount(
+                    kind="private_options",
+                    id=self.item_id(agent),
+                    name=agent.name,
+                    holding=self.item_id(agent.holding),
+                    quantity=agent.quantity,
+                    strike_price=agent.strike_price,
+                    currency=agent.currency,
+                    expires_on=agent.expires_on,
+                    exercised=agent.exercised,
+                    expired=agent.expired,
+                    blackouts=[s.OptionBlackout(start=start, end=end) for start, end in agent.blackouts],
                 )
+            )
         for holding in person.fixed_income_holdings:
             if holding.matured:
                 continue
@@ -1615,9 +1624,8 @@ def spec_from_model(model) -> s.HouseholdSpec:
         raise ValueError("Resume a funded but unrecognized option exercise by replaying its original scenario")
     if any(getattr(item, "ontario_rental", None) and not item.sold for item in model.agents):
         raise ValueError("Resume an active Ontario rental by replaying the original scenario")
-    policy = getattr(model, "income_tax_policy", None)
-    pool = getattr(policy, "foreign_cash_pool", None)
-    if pool is not None and pool.realized.get(model.year):
+    pools = [policy.foreign_cash_pool for policy in model.ontario_taxpayers.values()]
+    if any(pool is not None and pool.realized.get(model.year) for pool in pools):
         raise ValueError("Replay USD realizations in the opening tax year before using an extracted snapshot")
     return _Extractor(model).run()
 

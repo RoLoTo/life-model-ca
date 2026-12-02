@@ -234,7 +234,10 @@ class TaxUnit:
             if member.unique_id in seen:
                 continue
             spouse = member.spouse
+            ontario = member in member.model.ontario_taxpayers or spouse in member.model.ontario_taxpayers
             if (
+                not ontario
+                and
                 member.filing_status == FilingStatus.MARRIED_FILING_JOINTLY
                 and spouse is not None
                 and spouse in family.members
@@ -262,7 +265,8 @@ class TaxUnit:
                         unit.filing_status = status
                 decedent = getattr(member, "deceased_spouse_this_year", None)
                 if (
-                    decedent is not None
+                    not ontario
+                    and decedent is not None
                     and decedent.is_deceased
                     and member.filing_status == FilingStatus.MARRIED_FILING_JOINTLY
                 ):
@@ -610,9 +614,8 @@ class TaxUnit:
             member.income.set_taxable_social_security(taxable * benefits[member.unique_id] / total)
 
     def _income_tax_policy(self):
-        policy = getattr(self.members[0].model, "income_tax_policy", None)
-        owner = getattr(policy, "owner", self.members[0])
-        return policy if owner in self.members else None
+        owner = self.members[0]
+        return owner.model.tax_policy_for(owner)
 
     def get_income_taxes_due(
         self,
@@ -861,20 +864,16 @@ class TaxUnit:
 
     def funding_quotes(self, on, rates):
         """Cash and price for each reachable tier of the current withdrawal order."""
-        from ..cash_funding import CashFundingSource
-
         members = self.living_members
         sources = self.withdrawal_order[1:]
         by_source = {source: [] for source in sources}
-        for position in self.members[0].model.agents:
-            if not isinstance(position, CashFundingSource):
+        for owner in self._members_for("bank"):
+            if owner not in members:
                 continue
-            owner = position.funding_owner
-            if owner not in members and getattr(position, "joint_owner", None) not in members:
-                continue
-            for quote in position.funding_quotes(on, rates):
-                if quote.source in by_source and quote.balance > 0:
-                    by_source[quote.source].append((owner, quote))
+            for position in (*owner.accounts, *owner.corporations):
+                for quote in position.funding_quotes(on, rates):
+                    if quote.source in by_source and quote.balance > 0:
+                        by_source[quote.source].append((owner, quote))
         for source in sources:
             quotes = sorted(by_source[source], key=lambda item: item[1].cost_pct)
             house_cap = self._available_for(source)
@@ -932,16 +931,12 @@ class TaxUnit:
             if raised >= amount or (remaining_reduction is not None and remaining_reduction < 0.005):
                 break
             want = amount - raised
-            if source == "brokerage":
-                raised += member.withdraw_from_brokerage_accounts(want)
-            elif source == "pretax":
+            if source == "pretax":
                 member_before = self._source_balance(member, "pretax")
                 raised += member.withdraw_from_pretax_accounts(want, max_gross=remaining_reduction)
                 if remaining_reduction is not None:
                     drawn_gross = member_before - self._source_balance(member, "pretax")
                     remaining_reduction = max(0.0, remaining_reduction - drawn_gross)
-            elif source == "tax_free":
-                raised += member.withdraw_from_tax_free_accounts(want)
             elif source == "roth_basis":
                 if self._under_retirement_age(member):
                     raised += member.withdraw_tax_free_from_roth_iras(want)
@@ -950,22 +945,13 @@ class TaxUnit:
                 if want - got > 0:
                     got += member.withdraw_tax_free_from_roth_iras(want - got)
                 raised += got
-            elif source == "fixed_income":
+            else:
                 member_before = self._source_balance(member, source)
-                raised += member.redeem_fixed_income(want, reserve=False, max_reduction=remaining_reduction)
+                raised += member.draw_cash_source(source, want, max_reduction=remaining_reduction)
                 if remaining_reduction is not None:
                     remaining_reduction = max(
                         0.0, remaining_reduction - (member_before - self._source_balance(member, source))
                     )
-            elif source == "reserve":
-                member_before = self._source_balance(member, source)
-                raised += member.draw_reserves(want, max_reduction=remaining_reduction)
-                if remaining_reduction is not None:
-                    remaining_reduction = max(
-                        0.0, remaining_reduction - (member_before - self._source_balance(member, source))
-                    )
-            else:  # pragma: no cover - validated in __init__
-                raise ValueError(f"Unknown withdrawal source {source!r}")
         self._log_draws(source, before)
         return raised
 
@@ -980,16 +966,10 @@ class TaxUnit:
     @staticmethod
     def _source_balance(member: "Person", source: str) -> float:
         """What ``member`` holds in a waterfall source (to measure what a step drew)."""
-        if source == "brokerage":
-            return member.brokerage_balance
         if source == "pretax":
             return member.pretax_account_balance
-        if source == "tax_free":
-            return sum(a.balance for a in member.tfsas)
-        if source == "fixed_income":
-            return member.fixed_income_balance(reserve=False)
-        if source == "reserve":
-            return member.reserve_bank_balance() + member.fixed_income_balance(reserve=True)
+        if source in ("brokerage", "tax_free", "fixed_income", "reserve"):
+            return sum(account.draw_balance for account in member.accounts_for_draw(source))
         roth_401k = sum(a.roth_balance for a in member.all_retirement_accounts)
         return roth_401k + sum(a.balance for a in member.roth_iras)
 
@@ -1371,8 +1351,9 @@ class TaxUnit:
             uid = member.unique_id
             housing = 0.0
             interest = 0.0
+            liabilities = member.debt_service.by_housing_asset()
             for home in member.homes:
-                housing += home.make_monthly_payment()
+                housing += home.make_monthly_payment(debts=liabilities[home])
                 interest += home.year_payment.get("mortgage_interest", 0.0)
                 lines.extend(self._housing_lines(member, home))
             for apartment in member.apartments:
@@ -1382,7 +1363,7 @@ class TaxUnit:
             policy = member.cash_allocation
             forecast_debt = {} if policy is not None and policy.liquidity is not None else None
             debt_paid = 0.0
-            for debt, paid, debt_interest, before, after in member.debt_service.service_month_detail():
+            for debt, paid, debt_interest, before, after in member.debt_service.service_month_detail(liabilities[None]):
                 debt_paid += paid
                 if forecast_debt is not None:
                     forecast_debt[debt] = paid

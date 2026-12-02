@@ -1546,20 +1546,20 @@ class _Builder:
             for year, claim in sorted(corporation.dividend_refunds.items())
             if claim.due.year <= self.model.end_year
         )
-        pensions = [
-            CanadianPension(
-                self.person(p.id),
-                kind=item.kind,
-                starts=tuple(map(int, item.starts.split("-"))),
-                monthly_amount=item.monthly_amount,
-                annual_index_pct=item.annual_index_pct,
-                monthly_withholding=item.monthly_withholding,
-                pay_day=item.pay_day,
-            )
-            for p in people
-            for item in p.canadian_pensions
+        for p in people:
+            for item in p.canadian_pensions:
+                CanadianPension(
+                    self.person(p.id),
+                    kind=item.kind,
+                    starts=tuple(map(int, item.starts.split("-"))),
+                    monthly_amount=item.monthly_amount,
+                    annual_index_pct=item.annual_index_pct,
+                    monthly_withholding=item.monthly_withholding,
+                    pay_day=item.pay_day,
+                )
+        scheduled = corporate_obligations + [
+            event for p in people for benefit in self.person(p.id).benefits for event in benefit.payment_events()
         ]
-        scheduled = corporate_obligations + [event for pension in pensions for event in pension.payment_events()]
         life_events = ev.compile_events(self, timing)
         if scheduled:
             life_events = sorted(
@@ -1643,10 +1643,9 @@ def populate_model(model: LifeModel, spec: s.HouseholdSpec, *, check: bool = Tru
 def _populate(model: LifeModel, spec: s.HouseholdSpec) -> BuiltHousehold:
     built = _Builder(model, canonical(spec)).run()
     model.household = built
-    if spec.meta.ontario_retirement_tax is not None:
-        from ..tax.ontario_policy import OntarioRetirementPolicy
+    from ..tax.ontario_policy import OntarioRetirementPolicy
 
-        settings = spec.meta.ontario_retirement_tax
+    for settings in spec.meta.ontario_settings():
         owner = settings.owner
         if owner is None and len(built.people) == 1:
             owner = next(iter(built.people))

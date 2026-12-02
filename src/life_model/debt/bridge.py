@@ -236,7 +236,7 @@ class DatedBridgeLine(HomeEquityLine):
     def _record_rental_interest(self, when: date, amount: Decimal) -> None:
         if amount <= 0:
             return
-        policy = getattr(self.model, "income_tax_policy", None)
+        policy = self.model.tax_policy_for(self.person)
         if policy is None or getattr(policy, "owner", None) is not self.person:
             return
         record = getattr(policy, "record_rental_interest", None)
@@ -560,7 +560,7 @@ class DatedBridgeLine(HomeEquityLine):
 
     @property
     def deductible_share(self) -> float:
-        policy = getattr(self.model, "income_tax_policy", None)
+        policy = self.model.tax_policy_for(self.person)
         if getattr(policy, "owner", None) is not self.person or not self._rental_is_active():
             return 0.0
         interest_base = self.drawn_principal + self.capitalized_interest

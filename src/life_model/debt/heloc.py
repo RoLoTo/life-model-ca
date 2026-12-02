@@ -121,7 +121,7 @@ class HomeEquityLine(RevolvingDebt):
 
     @property
     def deductible_share(self) -> float:
-        if self.balance <= 0 or getattr(self.model, "income_tax_policy", None) is not None:
+        if self.balance <= 0 or self.model.tax_policy_for(self.person) is not None:
             return 0.0
         return min(1.0, self.improvement_balance / self.balance)
 

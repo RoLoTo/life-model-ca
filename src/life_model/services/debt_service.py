@@ -3,14 +3,17 @@
 # Use of this source code is governed by an MIT license:
 # https://github.com/sw23/life-model/blob/main/LICENSE
 
+from collections import defaultdict
+from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from ..debt.liability import Liability
     from ..people.person import Person
 
 
 class DebtService:
-    """Services a person's personal debts (car loans, credit cards, student loans).
+    """Services a person's scheduled liabilities.
 
     The tax unit services every debt once a month with the month's bills (:meth:`service_month_detail`;
     see ``service_month`` on the debt classes). The cash paid is returned so the caller can fold it
@@ -41,13 +44,22 @@ class DebtService:
             forgiveness).
         """
         lines = []
-        for debt in self.person.all_debts:
+        for debt in self.person.liabilities:
             before = debt.principal
             paid = debt.service_year()
             lines.append((debt, paid, debt.interest_paid_this_year, before, debt.principal))
         return lines
 
-    def service_month_detail(self) -> list[tuple[object, float, float, float, float]]:
+    def by_housing_asset(self):
+        """Partition the liabilities into housing bills and a general debt bill."""
+        groups = defaultdict(list)
+        for debt in self.person.liabilities:
+            groups[debt.housing_bill_asset].append(debt)
+        return groups
+
+    def service_month_detail(
+        self, debts: Iterable["Liability"] | None = None
+    ) -> list[tuple["Liability", float, float, float, float]]:
         """Service every personal debt for one month, per debt.
 
         Returns:
@@ -55,7 +67,7 @@ class DebtService:
             :meth:`service_year_detail`), for this month's payment.
         """
         lines = []
-        for debt in self.person.all_debts:
+        for debt in self.person.liabilities if debts is None else debts:
             before = debt.principal
             interest_before = debt.interest_paid_this_year
             paid = debt.service_month()

@@ -28,15 +28,34 @@ the interface, including its own valuation and growth, and a home held at the ho
 
 ### `Liability`
 
-A liability has a balance, an interest rate and an after-tax cost that reflects its deductible share. Its interface is `service_month()`, `prepay_capacity(when)`, `prepay(amount, when, payer=)` and `payoff_amount(when)`. The payer defaults to the borrower and can use their own or joint spendable bank accounts. The lender's prepayment privilege determines capacity, with no lender cap on a credit line up to its payoff amount. Amortizing loans and revolving credit share this interface. A credit line secured by an asset has a credit limit and a link to that asset. Every liability, mortgages included, appears in `Person.liabilities`, and each is serviced exactly once.
+A liability has a balance, an interest rate and an after-tax cost that reflects its deductible share. Its interface is `service_month()`, `prepay_capacity(when)`, `prepay(amount, when, payer=)` and `payoff_amount(when)`. The payer defaults to the borrower and can use their own or joint spendable bank accounts. The lender's prepayment privilege determines capacity, with no lender cap on a credit line up to its payoff amount. Amortizing loans and revolving credit share this interface. A credit line secured by an asset has a credit limit and a link to that asset. Every contracted liability, including mortgages, appears in `Person.liabilities`. Debt
+service partitions monthly payments by their billing asset. This keeps the mortgage charge, insurance
+and rental-interest treatment in their original order and uses the same servicing code when the
+last day of the month is a rental sale closing.
 
 ### Accounts
 
-Accounts follow `FinancialAccount`: `deposit`, `withdraw` and `balance`, with growth on `Investment` and contribution room on `TaxAdvantagedAccount`. Every account the allocator or the waterfall may use must work through that interface.
+Accounts follow `FinancialAccount`: `deposit`, `withdraw` and `balance`, with growth on `Investment` and contribution room on `TaxAdvantagedAccount`. The base maintains
+`Person.accounts` as accounts open, change owner, or leave the simulation. Each account supplies its
+own allocation phases, return, capacity and bank funding behavior. Brokerage, TFSA, fixed-income
+and reserve draws share the account's cash-draw capability. Restricted positions stay on the
+balance sheet and use their scheduled transfers, sale, issue or release rules.
+
+### Benefits
+
+`Person.benefits` holds employer and Canadian public pensions. `Benefit` owns registration,
+payment and dated scheduling. The forecast uses the same owner's dated benefit cash and ongoing
+pension income. Programs retain their own eligibility, pricing, indexation and pension tax rules.
+Employer pension income in the Ontario engine uses its booked taxable amount as ordinary income.
 
 ### People
 
-Each person owns collections of assets, liabilities and accounts. Ownership, including partial or joint ownership, is recorded on the instance. Tax attribution follows it.
+Each person owns collections of assets, liabilities and accounts. Ownership, including partial or
+joint ownership, is recorded on the instance. Ontario uses one return policy per configured
+taxpayer. Each taxpayer has their own registered room, income facts, booked tax and settlement
+dates. A historical single-policy block still loads. For multiple taxpayers, use a list of settings
+with a person ID on each. The spending search changes the selected person's budget and checks the
+other taxpayers' billed and terminal obligations.
 
 ## Cash flow
 
@@ -149,12 +168,18 @@ Each person owns collections of assets, liabilities and accounts. Ownership, inc
 
 The code doesn't follow these principles yet in the following ways. Remove an entry when it's fixed.
 
-- Mortgages are serviced through `Home` and are left out of `Person.all_debts`.
 - `Person.liabilities` omits unpaid bills carried in `person.debt` and accrued `TaxDue`.
 - Archived specs can still contain month-end surplus events. The spec reader sizes their payment using the original reserves and executes it through `Liability.prepay`.
 - `deductible_share` duplicates eligibility rules from the tax code.
 - `CarLoan` has no vehicle asset behind it.
-- `OntarioRetirementPolicy` supports one taxpayer.
+- Ontario's individual return model covers residents without dependants. Spousal tax treatment
+  and Ontario estate returns need separate rules.
+- The pretax and Roth waterfall still groups several product-specific draw paths. Replacement-cash
+  pricing sorts estimated costs within each tier and can differ from per-account execution order.
+- Annuity and Social Security scheduling use their respective product agents. New employer pension
+  starts are absent from the liquidity forecast.
+- A started Ontario rental and a funded option exercise awaiting tax recognition still need the
+  original scenario replay to reconstruct their opening tax and asset state.
 
 ## Decision log
 

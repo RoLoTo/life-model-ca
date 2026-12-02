@@ -53,6 +53,7 @@ class PrivateOptionGrant(LifeModelAgent):
             raise ValueError("Invalid private option grant terms")
         super().__init__(owner.model)
         self.owner = owner
+        self.model.registries.private_option_grants.register(owner, self)
         self.name = name
         self.holding = holding
         self.quantity = quantity
@@ -64,6 +65,10 @@ class PrivateOptionGrant(LifeModelAgent):
         self.expired = expired
         if self.expires_on < date(self.model.year, self.model.month, 1):
             self.expired += self.remaining
+
+    def remove(self):
+        self.model.registries.private_option_grants.unregister(self.owner, self)
+        super().remove()
 
     @property
     def remaining(self) -> int:
@@ -87,7 +92,7 @@ class PrivateOptionGrant(LifeModelAgent):
         usd_payment_tax_fx: Decimal | None = None,
         defer_recognition: bool = False,
     ) -> "PendingPrivateShares | None":
-        policy = getattr(self.model, "income_tax_policy", None)
+        policy = self.model.tax_policy_for(self.owner)
         if policy is None or policy.owner is not self.owner:
             raise ValueError("Private option exercises require the owner's Ontario return policy")
         tax_on = tax_on or on
@@ -224,6 +229,8 @@ class PrivateOptionGrant(LifeModelAgent):
         )
 
     def expire(self) -> None:
+        if self.owner.is_deceased:
+            return
         quantity = self.remaining
         self.expired += quantity
         if quantity:
@@ -272,10 +279,10 @@ class PendingPrivateShares(FinancialAccount):
             holding.pending_quantity += quantity
 
     def issue(self) -> None:
+        if self.owner.is_deceased or self.issued:
+            return
         if self.unrecognized_option:
             raise ValueError("Shares cannot issue before a funded exercise is recognized")
-        if self.issued:
-            return
         when = self.available_on
         if (self.model.year, self.model.month) != (when.year, when.month):
             raise ValueError("The shares must become available in their scheduled month")

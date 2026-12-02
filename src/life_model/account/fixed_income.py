@@ -293,6 +293,35 @@ class FixedIncomeHolding(FinancialAccount):
             return 0.0
         return self.balance
 
+    @property
+    def draw_source(self) -> str:
+        return "reserve" if self.reserve else "fixed_income"
+
+    @property
+    def draw_balance(self) -> float:
+        return self.redeemable
+
+    @property
+    def draw_order(self) -> tuple:
+        return (1, self.maturity or (9999, 12), self.name, self.unique_id)
+
+    def draw_cash(self, amount: float) -> float:
+        return self.redeem(amount)
+
+    draw_cause = "fixed-income redemption"
+    allocation_timings = ("year_end",)
+
+    def allocation_rate(self, marginal_rate: float, taxable_fraction: float) -> float:
+        return self.expected_return_pct * (1 if self.tax_exempt else 1 - marginal_rate)
+
+    def fund_from_bank(self, bank, amount: float, *, cause: str, payer) -> float:
+        bank.withdraw(amount)
+        self.buy(amount)
+        self.model.ledger.post(
+            amount, FlowKind.TRANSFER, from_account=bank, to_account=self, cause=cause, agent=payer
+        )
+        return amount
+
     def funding_quotes(self, when, rates):
         if self.balance <= 0 or self.redeemable <= 0:
             return ()

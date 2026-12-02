@@ -37,11 +37,15 @@ class CanadianPositionDetails:
     mortgage_eligible_principal: dict[str, Decimal]
 
 
-def position_details(household: BuiltHousehold) -> CanadianPositionDetails:
+def position_details(household: BuiltHousehold, *, owner=None) -> CanadianPositionDetails:
     """Capture quantities, room and other detail outside the month-end balance sheet."""
+    items = {
+        key: item for key, item in household.items.items()
+        if owner is None or getattr(item, "owner", getattr(item, "person", None)) is owner
+    }
     mortgage_principal: dict[str, Decimal] = {}
     mortgage_eligible: dict[str, Decimal] = {}
-    for key, item in household.items.items():
+    for key, item in items.items():
         if isinstance(item, Home) and not item.sold and item.mortgage is not None:
             principal = Decimal(str(item.mortgage.principal)).quantize(Decimal("0.01"))
             mortgage_principal[key] = principal
@@ -56,25 +60,25 @@ def position_details(household: BuiltHousehold) -> CanadianPositionDetails:
     return CanadianPositionDetails(
         private_shares={
             key: PrivateSharePosition(item.issued_quantity, item.pool.cad_basis)
-            for key, item in household.items.items()
+            for key, item in items.items()
             if isinstance(item, PrivateShareHolding)
         },
         expired_options={
-            key: item.expired for key, item in household.items.items() if isinstance(item, PrivateOptionGrant)
+            key: item.expired for key, item in items.items() if isinstance(item, PrivateOptionGrant)
         },
         rrsp_room={
             key: item.room.available
-            for key, item in household.items.items()
+            for key, item in items.items()
             if isinstance(item, CanadianRetirementAccount) and item.room is not None
         },
         rental_homes=frozenset(
-            key for key, item in household.items.items() if isinstance(item, Home) and item.ontario_rental is not None
+            key for key, item in items.items() if isinstance(item, Home) and item.ontario_rental is not None
         ),
         bridge_principal={
-            key: item.drawn_principal for key, item in household.items.items() if isinstance(item, DatedBridgeLine)
+            key: item.drawn_principal for key, item in items.items() if isinstance(item, DatedBridgeLine)
         },
         bridge_eligible_principal={
-            key: item.eligible_principal for key, item in household.items.items() if isinstance(item, DatedBridgeLine)
+            key: item.eligible_principal for key, item in items.items() if isinstance(item, DatedBridgeLine)
         },
         mortgage_principal=mortgage_principal,
         mortgage_eligible_principal=mortgage_eligible,
@@ -83,9 +87,10 @@ def position_details(household: BuiltHousehold) -> CanadianPositionDetails:
 
 def unpaid_tax_due(household: BuiltHousehold, year: int, month: int) -> tuple[date, Decimal] | None:
     """Find an unpaid Canadian tax amount due in the completed month."""
-    policy = household.model.income_tax_policy
-    for tax in policy.tax_settlements():
-        balance = tax.balance - tax.amount_settled
-        if (tax.settlement.year, tax.settlement.month) == (year, month) and balance > 0:
-            return tax.settlement, balance
-    return None
+    overdue = [
+        (tax.settlement, tax.balance - tax.amount_settled)
+        for policy in household.model.ontario_taxpayers.values()
+        for tax in policy.tax_settlements()
+        if (tax.settlement.year, tax.settlement.month) == (year, month) and tax.balance > tax.amount_settled
+    ]
+    return min(overdue, key=lambda item: item[0]) if overdue else None

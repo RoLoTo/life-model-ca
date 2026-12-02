@@ -30,9 +30,9 @@ class TestDebtService(unittest.TestCase):
         yearly = [_loan(30000.0), _loan(12000.0)]
         monthly = [_loan(30000.0), _loan(12000.0)]
 
-        paid, interest = DebtService(SimpleNamespace(all_debts=yearly)).service_year()
+        paid, interest = DebtService(SimpleNamespace(liabilities=yearly)).service_year()
 
-        monthly_service = DebtService(SimpleNamespace(all_debts=monthly))
+        monthly_service = DebtService(SimpleNamespace(liabilities=monthly))
         month_paid = 0.0
         month_interest = 0.0
         for loan in monthly:
@@ -51,7 +51,7 @@ class TestDebtService(unittest.TestCase):
         loans = [_loan(30000.0), _loan(12000.0)]
         before = [loan.principal for loan in loans]
 
-        lines = DebtService(SimpleNamespace(all_debts=loans)).service_year_detail()
+        lines = DebtService(SimpleNamespace(liabilities=loans)).service_year_detail()
 
         self.assertEqual([line[0] for line in lines], loans)
         for (debt, paid, interest, principal_before, principal_after), start in zip(lines, before):
@@ -64,7 +64,7 @@ class TestDebtService(unittest.TestCase):
 
     def test_paid_off_loan_pays_nothing_more(self):
         loan = _loan(1000.0)
-        service = DebtService(SimpleNamespace(all_debts=[loan]))
+        service = DebtService(SimpleNamespace(liabilities=[loan]))
         for _ in range(5):
             service.service_year()
         self.assertEqual(loan.principal, 0)

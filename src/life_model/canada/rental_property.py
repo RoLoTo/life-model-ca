@@ -30,7 +30,7 @@ class OntarioRental:
     ) -> Decimal:
         model = home.model
         on = date(model.year, model.month, 1)
-        policy = model.income_tax_policy
+        policy = model.tax_policy_for(home.person)
         share = self.eligible_interest_fraction if mortgage_eligible_share is None else mortgage_eligible_share
         eligible_interest = money(Decimal(str(mortgage_interest)) * share)
         rent, costs = self.month_amounts(on.year)
@@ -47,7 +47,7 @@ def convert_to_rental(home, *, on: date, market_value: Decimal, rental: OntarioR
         raise ValueError("Rental conversion must occur on the first day of its scheduled month")
     if any(home.expenses.year_lines().values()) or home.pmi:
         raise ValueError("Supply ongoing rental costs explicitly and no separate home costs or PMI")
-    policy = getattr(home.model, "income_tax_policy", None)
+    policy = home.model.tax_policy_for(home.person)
     if getattr(policy, "owner", None) is not home.person:
         raise ValueError("The conversion requires the owner's Ontario return")
     delta = market_value - Decimal(str(home.home_value))

@@ -110,3 +110,38 @@ def test_recovery_is_capped_at_oas_and_never_applies_to_cpp():
     cash = result.monthly_frame.set_index(["Year", "Month"])
     assert cash.at[(2027, 12), "Bank Balance"] == 100000
     assert cash.at[(2027, 12), "Pension Income"] == 0
+
+
+def test_pension_tax_is_separate_for_each_configured_owner():
+    from copy import deepcopy
+
+    spec = pension_scenario()
+    owner = spec["people"][0]
+    owner["canadian_pensions"] = [{"kind": "cpp", "starts": "2027-11", "monthly_amount": 1000}]
+    second = deepcopy(owner)
+    second.update(id="other", name="Other")
+    second["accounts"][0]["id"] = "other-bank"
+    second["canadian_pensions"][0]["monthly_amount"] = 600
+    spec["people"].append(second)
+    settings = spec["meta"]["ontario_retirement_tax"]
+    spec["meta"]["ontario_retirement_tax"] = [
+        {**settings, "owner": "owner"}, {**settings, "owner": "other"}
+    ]
+    from life_model.spec import spec_from_model
+
+    for person in spec["people"]:
+        person["accounts"].extend([
+            {"kind": "pension", "id": f"{person['id']}-db-{index}", "company": f"Sponsor {index}",
+             "vesting_years": 0, "benefit_annual": index * 1200, "start_age": 65}
+            for index in (1, 2)
+        ])
+    model = build(spec)
+    assert all(len(person.benefits) == 3 for person in model.household.people.values())
+    replay = build(spec_from_model(model).model_dump(mode="json", exclude_none=True))
+    result = model.run()
+    assert replay.run().canadian_tax_returns == result.canadian_tax_returns
+    returns = {(row["owner_spec_id"], row["year"]): row for row in result.canadian_tax_returns}
+    assert D(returns["owner", 2027]["cpp_retirement"]) == 2000
+    assert D(returns["other", 2027]["cpp_retirement"]) == 1200
+    assert D(returns["owner", 2027]["income"]) == 3200
+    assert D(returns["other", 2027]["income"]) == 2400

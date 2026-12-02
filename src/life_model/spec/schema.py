@@ -233,8 +233,8 @@ class Meta(SpecModel):
         unit="year",
         core="LifeModel.end_year",
     )
-    ontario_retirement_tax: OntarioRetirementTax | None = spec_field(
-        None, description="Ontario resident retirement-income policy and dated tax cash assumptions."
+    ontario_retirement_tax: OntarioRetirementTax | list[OntarioRetirementTax] | None = spec_field(
+        None, description="Ontario retirement tax settings for each taxpayer. A single policy is also accepted."
     )
     start: YearMonth | None = spec_field(
         None,
@@ -264,15 +264,25 @@ class Meta(SpecModel):
         "the assumptions you report. Errors cannot be accepted.",
     )
 
+    def ontario_settings(self) -> list[OntarioRetirementTax]:
+        tax = self.ontario_retirement_tax
+        return tax if isinstance(tax, list) else ([] if tax is None else [tax])
+
+    def ontario_settings_for(self, person_id: str, *, sole_person: bool) -> OntarioRetirementTax | None:
+        return next(
+            (tax for tax in self.ontario_settings() if tax.owner == person_id or (tax.owner is None and sole_person)),
+            None,
+        )
+
     @model_validator(mode="after")
     def check_opening_tax(self):
-        if self.ontario_retirement_tax is not None:
+        for policy in self.ontario_settings():
             month = int(self.start[-2:]) if self.start is not None else 1
             opening = date(self.start_year, month, 1)
-            for year, item in self.ontario_retirement_tax.opening_balances.items():
+            for year, item in policy.opening_balances.items():
                 if year >= self.start_year or item.settles_on < opening:
                     raise ValueError("Opening tax must be for a prior year and settle from the opening month")
-            for year, amount in self.ontario_retirement_tax.opening_amt_carryforwards.items():
+            for year, amount in policy.opening_amt_carryforwards.items():
                 if year >= self.start_year or year < self.start_year - 7 or amount <= 0:
                     raise ValueError("Opening AMT carryforwards must be positive amounts from the prior 7 tax years")
         return self

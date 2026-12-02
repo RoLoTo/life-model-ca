@@ -12,7 +12,7 @@ from ..account.private_options import OptionExerciseShortfall
 from ..api import SpecLike, build, load_spec
 from ..debt.bridge import BridgeRepaymentShortfall
 from ..housing.closing import ClosingShortfall
-from ..housing.home import MortgagePayoffShortfall
+from ..housing.home import Home, MortgagePayoffShortfall
 from ..ledger import household_balance_sheet
 from ..lifeevents import LifeEvent, LifeEvents
 from ..model import EventKind
@@ -20,7 +20,8 @@ from ..people.tax_unit import DEFAULT_WITHDRAWAL_ORDER, TaxUnit
 from ..spec.schema import At, OneTimeExpenseEvent
 from ..tax.ontario import money
 from ..tax.ontario_policy import cash_reserve_for_owner
-from .corporation import CorporateCashShortfall, Corporation
+from .corporation import CorporateCashShortfall, shortfall_dividend_capacity
+from .reporting import unpaid_tax_due
 
 D = Decimal
 _ZERO = D(0)
@@ -134,14 +135,10 @@ def _debt_id(agent) -> str:
 
 def personal_debts(model, owner) -> dict[str, Decimal]:
     """Every debt on the owner's balance sheet, keyed by debt id. Unpaid bills are ``unpaid_bills``."""
-    from ..base_classes import Loan
-    from ..debt.credit_card import RevolvingDebt
-
     debts = {"unpaid_bills": money(D(str(owner.debt)))}
-    for agent in model.agents:
-        if isinstance(agent, Loan | RevolvingDebt) and agent.person is owner:
-            key = _debt_id(agent)
-            debts[key] = debts.get(key, _ZERO) + money(D(str(agent.principal)))
+    for liability in owner.liabilities:
+        key = _debt_id(liability)
+        debts[key] = debts.get(key, _ZERO) + money(D(str(liability.balance)))
     return debts
 
 
@@ -156,11 +153,7 @@ def _source_amount(model, unit, owner, source: str, on: date) -> Decimal:
     if source == "bank":
         amount = owner.usable_bank_balance
     elif source == "corporate_dividend":
-        amount = sum(
-            corp.dividend_capacity(on)
-            for corp in model.agents
-            if isinstance(corp, Corporation) and corp.shareholder is owner and corp.allows_shortfall_dividends(on)
-        )
+        amount = shortfall_dividend_capacity(unit.members, on)
     else:
         amount = sum(unit._source_balance(member, source) for member in unit.members)
     return money(D(str(amount)))
@@ -224,6 +217,8 @@ def fund_final_reserve(
         )
 
     def draw():
+        if owner.is_deceased:
+            return
         unit = TaxUnit.for_member(owner)
         with model.ledger.caused_by("fund the final tax reserve"):
             for source in unit.withdrawal_order[1:]:
@@ -245,6 +240,16 @@ def fund_final_reserve(
     LifeEvents(
         model, [LifeEvent(model.end_year, "Fund the final tax reserve", draw, stage="post_step", month=12, day=31)]
     )
+
+
+def fund_household_final_reserves(
+    model, *, person: str, ending: EndingTargets, from_year: int, cash_reserve: Decimal = _ZERO,
+) -> None:
+    """Protect each Ontario taxpayer's own terminal liabilities and the selected person's targets."""
+    fund_final_reserve(model, person=person, cash_reserve=cash_reserve, ending=ending, from_year=from_year)
+    for owner in model.ontario_taxpayers:
+        if owner.spec_id != person:
+            fund_final_reserve(model, person=owner.spec_id)
 
 
 def ending_sources(model, *, person: str) -> dict[str, Decimal]:
@@ -279,16 +284,19 @@ def _evaluate(spec, person, from_year, spending, index_pct, cash_reserve, seed, 
     case = _with_budget(spec, person, from_year, spending, index_pct)
     model = build(case, seed=seed, checks="strict", collect_data=False)
     owner = model.household.people[person]
-    fund_final_reserve(model, person=person, cash_reserve=cash_reserve, ending=ending, from_year=from_year)
+    policy = model.tax_policy_for(owner)
+    fund_household_final_reserves(
+        model, person=person, cash_reserve=cash_reserve, ending=ending, from_year=from_year
+    )
     try:
         while not model.is_finished:
             year, month = model.year, model.month
             model.step()
-            for tax in model.income_tax_policy.tax_settlements():
-                balance = tax.balance - tax.amount_settled
-                if (tax.settlement.year, tax.settlement.month) == (year, month) and balance > 0:
-                    gap = SpendingGap("unpaid_personal_tax", tax.settlement.isoformat(), balance)
-                    return SpendingTrial(spending, gap)
+            tax_gap = unpaid_tax_due(model.household, year, month)
+            if tax_gap is not None:
+                due, balance = tax_gap
+                gap = SpendingGap("unpaid_personal_tax", due.isoformat(), balance)
+                return SpendingTrial(spending, gap)
             unpaid = model.event_log.of_kind(EventKind.SHORTFALL_DEBT)
             if unpaid:
                 first = unpaid[0]
@@ -300,12 +308,23 @@ def _evaluate(spec, person, from_year, spending, index_pct, cash_reserve, seed, 
         raise ValueError("The selected spending horizon must end while the household owner is alive")
 
     end = date(model.end_year, 12, 31)
+    for other in model.ontario_taxpayers:
+        if other is owner or other.is_deceased:
+            continue
+        shortfall = cash_reserve_for_owner(other) + _debts_due(model, other, {}) - money(other.usable_bank_balance)
+        if shortfall > 0:
+            return SpendingTrial(spending, SpendingGap(
+                f"ending_cash_reserve:{other.spec_id}", end.isoformat(), shortfall
+            ))
     debts = personal_debts(model, owner)
-    unknown = set(ending.debts) - set(debts)
+    known = set(debts)
+    known.update(_debt_id(home.mortgage) for home in model.household.items.values()
+                 if isinstance(home, Home) and home.mortgage is not None)
+    unknown = set(ending.debts) - known
     if unknown:
         raise ValueError(f"Ending debt targets name no debt in the household: {sorted(unknown)}")
     bank = money(D(str(owner.usable_bank_balance)))
-    returns = model.income_tax_policy.tax_settlements()
+    returns = policy.tax_settlements()
     unpaid_tax = sum((max(D(0), tax.balance - tax.amount_settled) for tax in returns), D(0))
     liabilities = _debts_due(model, owner, ending.debts)
     available = bank - unpaid_tax - liabilities
@@ -335,9 +354,9 @@ def _evaluate(spec, person, from_year, spending, index_pct, cash_reserve, seed, 
 
 def _settings(spec, person, from_year, index_pct, cash_reserve, ending=None):
     spec = load_spec(spec)
-    if spec.meta.ontario_retirement_tax is None or len(spec.people) != 1:
-        raise ValueError("The retirement budget requires one household owner with the Ontario return policy")
     spec.person(person)
+    if spec.meta.ontario_settings_for(person, sole_person=len(spec.people) == 1) is None:
+        raise ValueError("The retirement budget requires an Ontario return policy for its owner")
     if spec.meta.end_year is None or not spec.meta.start_year <= from_year <= spec.meta.end_year:
         raise ValueError("Supply a finite horizon containing the budget start year")
     index_pct, cash_reserve = D(str(index_pct)), D(str(cash_reserve))
