@@ -847,18 +847,18 @@ class TaxAdvantagedAccount(Investment, ABC):
             return 0.0
         actual = min(amount, self.remaining_contribution_room())
         if actual > 0:
-            self.balance += actual
-            self.contributions_ytd += actual
-            self.contribution_basis += actual
-            self.model.ledger.post(
-                actual,
-                FlowKind.CONTRIBUTION,
-                from_account=from_account,
-                to_account=self,
-                source=None if from_account is not None else source,
-                agent=self.person,
-            )
+            self._post_contribution(actual, from_account=from_account, source=source)
         return actual
+
+    def _post_contribution(self, amount: float, *, from_account=None, source=None) -> None:
+        """Book a contribution after its applicable room and funding checks."""
+        self.balance += amount
+        self.contributions_ytd += amount
+        self.contribution_basis += amount
+        self.model.ledger.post(
+            amount, FlowKind.CONTRIBUTION, from_account=from_account, to_account=self,
+            source=None if from_account is not None else source, agent=self.person,
+        )
 
     @property
     def earnings(self) -> float:

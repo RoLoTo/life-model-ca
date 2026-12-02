@@ -329,17 +329,15 @@ def _post_form_8814(unit: "TaxUnit") -> None:
 
 def marketplace_months(unit: "TaxUnit") -> "list[tuple[float, float, float]]":
     """The unit's marketplace coverage months this year, summed across its members' policies by month."""
-    months: list[tuple[float, float, float]] = []
+    months: dict[int, tuple[float, float, float]] = {}
     for member in unit.members:
         for policy in member.model.registries.general_insurance_policies.get_items(member):
             if getattr(policy, "marketplace", None) is None:
                 continue
-            for index, month in enumerate(policy.ptc_months):
-                if index < len(months):
-                    months[index] = tuple(a + b for a, b in zip(months[index], month, strict=True))
-                else:
-                    months.append(month)
-    return months
+            for number, amounts in policy.ptc_months.items():
+                previous = months.get(number, (0.0, 0.0, 0.0))
+                months[number] = tuple(a + b for a, b in zip(previous, amounts, strict=True))
+    return [months[number] for number in sorted(months)]
 
 
 def premium_tax_credit_figures(unit: "TaxUnit", agi: float, counts: dict) -> "dict[str, float] | None":

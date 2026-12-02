@@ -170,6 +170,7 @@ class LifeInsurance(LifeModelAgent):
         if self.policy_start_year > self.model.year:
             raise ValueError(f"issue_year {issue_year} is after the current year {self.model.year}")
         self.consecutive_missed_payments = 0
+        self.premium_review_year: int | None = None
         if cash_value < 0 or loan_balance < 0:
             raise ValueError("cash_value and loan_balance must not be negative")
         if (cash_value or loan_balance) and policy_type != LifeInsuranceType.WHOLE:
@@ -453,8 +454,10 @@ class LifeInsurance(LifeModelAgent):
         policy anniversary with ``issue_month``; a term policy with an issue month ends at its last
         anniversary."""
         if self.issue_month is None:
-            if self.model.is_year_start and self.is_active and not self.is_term_expired:
-                self.make_premium_payment()
+            if self.model.is_year_start and self.premium_review_year != self.model.year:
+                self.premium_review_year = self.model.year
+                if self.is_active and not self.is_term_expired:
+                    self.make_premium_payment()
             return
         if not self.is_active:
             return

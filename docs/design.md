@@ -65,6 +65,26 @@ election applies to eligible ordinary RRIF income at age 65+, limits the transfe
 and 50%, and splits the associated withholding. The pension credit follows each spouse's eligibility.
 Each owner retains their own registered room. [CRA pension income splitting](https://www.canada.ca/en/revenue-agency/services/tax/individuals/topics/pension-income-splitting.html).
 
+Set `spousal_contributor` on a spouse-owned RRSP or RRIF to identify the contributing taxpayer.
+A dated `rrsp_contribute` uses that taxpayer's bank, available room and elected deduction year.
+The annuitant's age governs maturity. A direct transfer from a designated plan carries its
+designation to the receiving RRIF. T2205 pools all designated plans for the couple, uses premiums
+in cash-year order and applies the pool to RRSP withdrawals before RRIF amounts above each fund's
+minimum. The annuitant receives the cash and claims the slip withholding. When a pension split
+also applies to mixed eligible and attributed income on the annuitant's RRIF slips, supply the
+eligible tax withheld from T1032 line 35 in `eligible_rrif_withholding`. On the contributor's
+Ontario policy, `opening_spousal_rrsp` carries outstanding premiums by payment year and opening
+withdrawal totals. [CRA T2205](https://www.canada.ca/en/revenue-agency/services/forms-publications/forms/t2205.html),
+[ITA s. 146](https://laws-lois.justice.gc.ca/eng/acts/I-3.3/section-146.html),
+[ITA s. 146.3](https://laws-lois.justice.gc.ca/eng/acts/I-3.3/section-146.3.html).
+
+On the supporting spouse's Ontario policy, `spouse_credit_years` identifies the years to claim
+the ordinary federal and Ontario spouse amounts. Both partners must be living, resident Ontario
+taxpayers within the model's income scope. The claim uses the supported spouse's net income
+after attribution, pension splitting and RRSP deductions. Disability, caregiver and unused-credit
+transfers require other eligibility facts. [CRA spouse amount](https://www.canada.ca/en/revenue-agency/services/tax/individuals/topics/about-your-tax-return/tax-return/completing-a-tax-return/deductions-credits-expenses/line-30300-spouse-common-law-partner-amount.html),
+[ITA s. 118](https://laws-lois.justice.gc.ca/eng/acts/I-3.3/section-118.html).
+
 The covered final T1 models individually owned residual bank, brokerage, cash reserves, RRSP,
 RRIF and TFSA with a living Ontario estate payer. The default uses taxable brokerage disposition
 at market value, ordinary registered income for RRSP and RRIF, and tax-free TFSA value at death.
@@ -73,12 +93,65 @@ covered property, direct RRSP transfer, RRIF successor designation and TFSA succ
 The death-year assessment includes the booked CPP and OAS amounts for that month. Minimum tax
 is exempt in the death year. Settle April 30 for deaths through October or six months from the
 modeled date of death in November and December. The monthly model uses the first of the death
-month to set that date. It excludes holiday extensions, tax instalment adjustments, spouse
-credits, spousal RRSP contributions and attribution, split elections in a death year, estate T3,
-capital-loss elections, and death valuations for real property, private equity and corporations.
+month to set that date. Payment dates omit holiday extensions and tax instalment adjustments.
+A death-year joint T1032 election specifies the donor, fraction and eligible months of marriage.
+For a surviving donor, enter expected full-year eligible RRIF receipts and their withholding.
+The survivor's year-end assessment checks these amounts. The snapshot carries the elected income
+and withholding to the surviving taxpayer's individual return.
+[CRA death-year pension splitting](https://www.canada.ca/en/revenue-agency/services/tax/individuals/life-events/doing-taxes-someone-died/prepare-returns/report-income/pension-income.html),
+[ITA section 60.03](https://laws-lois.justice.gc.ca/eng/acts/I-3.3/section-60.03.html).
+
+For a current-year net capital loss with no outstanding losses from other years, specify
+`final_loss_prior_deductions` to use CRA Method B entirely on the final return.
+The model subtracts cumulative gains deductions from the allowable loss and preserves the
+pre-relief income used for credit and social benefit repayment calculations.
+[CRA net capital losses](https://www.canada.ca/en/revenue-agency/services/tax/individuals/life-events/doing-taxes-someone-died/prepare-returns/credits-deductions/net-capital-losses.html),
+[ITA section 111](https://laws-lois.justice.gc.ca/eng/acts/I-3.3/section-111.html).
+
 [CRA final returns](https://www.canada.ca/en/revenue-agency/services/tax/individuals/life-events/doing-taxes-someone-died/prepare-returns.html),
 [CRA payment dates](https://www.canada.ca/en/revenue-agency/services/tax/individuals/life-events/doing-taxes-someone-died/prepare-returns/filing-deadlines.html),
 [ITA section 127.55](https://laws-lois.justice.gc.ca/eng/acts/I-3.3/section-127.55.html).
+
+For additional positions, supply `death_properties` on the deceased's Ontario policy, keyed by
+holding ID. Each appraisal states the modeled death date, full CAD market value, adjusted cost base
+and disposition treatment. Supported kinds are a personal residence, full rental with no CCA,
+settled private shares, equity in a wholly owned corporation and joint Canadian bank or brokerage
+accounts passing by survivorship. Joint positions require the deceased's beneficial fraction and a
+valuation consistent with the books. The successor takes the resulting basis. Corporate cash and
+company liabilities stay with the corporation. A full residence designation affirms eligibility for
+all years. A spousal rollover affirms qualifying residence, vesting and transfer. Market-value treatment
+of a qualifying spousal transfer represents the per-property election out of the rollover.
+[ITA section 70](https://laws-lois.justice.gc.ca/eng/acts/I-3.3/section-70.html).
+
+Optional `estate_t3_periods` describe the Ontario estate's own retained domestic interest and,
+for a designated graduated rate estate (GRE), realized net capital gains. Supply consecutive fiscal
+ends with a confirmed status and any final distribution date as the last year-end. Ordinary testamentary
+trusts use calendar years and the top federal and Ontario trust rates. GREs use the fiscal end year's
+federal and Ontario brackets and Ontario surtax for up to 36 months. The projection charges the
+estate payer with the trust's assessment at year-end and pays it after 90 days, rolling weekends
+to Monday. Enter the underlying estate cash separately. These tax inputs do not generate a distribution.
+Beneficiary T3 slips, allocations, foreign income, adjustments for public holidays and other trust
+classes need additional facts. Projection years use the taxpayer's explicit rate-vintage assumption.
+[CRA T3 filing dates](https://www.canada.ca/en/revenue-agency/services/tax/trust-administrators/t3-return/filing-trust-return/when-file.html),
+[CRA T3 trust guide](https://www.canada.ca/en/revenue-agency/services/forms-publications/publications/t4013/t3-trust-guide.html),
+[CRA T3ON](https://www.canada.ca/en/revenue-agency/services/forms-publications/forms/t3on.html),
+[ITA section 122](https://laws-lois.justice.gc.ca/eng/acts/I-3.3/section-122.html).
+
+Where the estate applies for and receives a qualifying Ontario estate certificate, supply
+`estate_certificate.application_date` and `probate_value`. The latter is the death-date value after
+probate exclusions and eligible real-property encumbrances. The projection pays $15 per $1,000
+or fraction over $50,000 on application. The Estate Information Return due 180 days after issuance
+is an administrative filing. [Ontario Estate Administration Tax Act](https://www.ontario.ca/laws/statute/98e34),
+[Ontario estate administration tax](https://www.ontario.ca/page/estate-administration-tax).
+
+`optional_t1_assessments` accepts separate externally assessed returns for rights or things,
+a partner or proprietor, and income from another person's GRE. State each assessment, its eligible
+source IDs, taxable income and payment/refund date. The latter two elections require the prior non-calendar
+fiscal year-end. Rights or things require the final notice date to compute the later filing deadline.
+The external assessment must allocate income and credits between eligible returns. Source IDs must
+be distinct from those on the modeled final return and from each other. Cash receipts are supplied
+separately. [CRA optional returns](https://www.canada.ca/en/revenue-agency/services/tax/individuals/life-events/doing-taxes-someone-died/prepare-returns/what-to-file.html),
+[CRA credits across returns](https://www.canada.ca/en/revenue-agency/services/tax/individuals/life-events/doing-taxes-someone-died/prepare-returns/credits-deductions.html).
 
 Native snapshots carry active Ontario rental terms, valuation anchors, year-to-date tax facts,
 and funded option recognition separately from shares recognized for tax. Opening estate balances
@@ -203,10 +276,15 @@ The code doesn't follow these principles yet in the following ways. Remove an en
 - `CarLoan` has no vehicle asset behind it.
 - The insurance model prices active health cost-sharing terms as alternative coverage and applies
   the lowest projected out-of-pocket amount. It caps modeled LTC reimbursements at eligible costs
-  still unreimbursed. Marketplace household coordination, open claims and health year-to-date
-  state are outside full native point-in-time replay.
-- The scoped Ontario final T1 uses the stated asset and estate-payer eligibility. Unsupported
-  holdings need facts and a separate estate model before a synthetic final return can include them.
+  still unreimbursed. Native snapshots preserve the outstanding care episode, incurred costs,
+  disability payment schedule, policy limits and premium history. Marketplace reconciliation
+  groups coverage by calendar month across the tax unit’s policies.
+- Ontario estate treatment requires a living payer, explicit appraisals and eligibility facts.
+  A partial residence designation, depreciation recapture or terminal loss, private employee option
+  benefit, trust interest or annuity entitlement needs property-specific facts beyond the covered holdings.
+  GRE loss carrybacks require amended final returns and prior-year loss pools. The tax projection
+  accounts for stated retained income and liabilities. A trust cash book, beneficiary allocations
+  and an after-tax estate optimization objective remain separate scope.
 
 ## Decision log
 

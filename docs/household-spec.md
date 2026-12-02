@@ -62,6 +62,7 @@ Builds: `LifeModel`.
 
 | Field | Type | Unit | Default | Maps to | Description |
 |---|---|---|---|---|---|
+| `opening_medical_price_factor` | number |  | `1` |  | Medical price level at opening relative to the original cost assumptions. |
 | `name` | string |  | **required** |  | Short name of the household. |
 | `description` | string (optional) |  | — |  | Free-text description. |
 | `as_of` | string (optional) |  | — |  | Date the balances were read from statements (YYYY-MM or YYYY-MM-DD). Informational. |
@@ -78,6 +79,9 @@ Builds: `LifeModel`.
 
 | Field | Type | Unit | Default | Maps to | Description |
 |---|---|---|---|---|---|
+| `opening_spousal_rrsp` | [SpousalRRSPActivity](#spousalrrspactivity) (optional) |  | — |  | T2205 premium pool and spouse's year-to-date withdrawals before opening. |
+| `eligible_rrif_withholding` | map[integer → Decimal] |  | {} |  | T1032 line 35 withholding from eligible RRIF income for mixed T2205 slips. |
+| `spouse_credit_years` | list[integer] |  | [] |  | Claim ordinary federal and Ontario amounts for a supported spouse in these years. |
 | `province` | `"ON"` |  | **required** |  |  |
 | `owner` | string (optional) |  | — |  | Taxpayer id. Required with more than one person. |
 | `settlement_dates` | map[integer → date] |  | **required** |  | Projected payment or refund date for each following-year settlement. |
@@ -89,12 +93,31 @@ Builds: `LifeModel`.
 | `oas_recovery_thresholds` | map[integer → Decimal] |  | {} |  | Scenario OAS recovery thresholds by actual tax year, overriding the selected rate table. |
 | `opening_balances` | map[integer → [OpeningOntarioTaxBalance](#openingontariotaxbalance)] |  | {} |  | Outstanding prior-year personal tax balances keyed by tax year. |
 | `rrif_split_fraction` | Decimal |  | `0` |  | Joint pension split election for eligible ordinary RRIF payments, between living spouses. |
+| `final_loss_prior_deductions` | Decimal (optional) |  | — |  | Elect CRA Method B for the entire current-year net capital loss on the final return. Supply lifetime capital gains deductions. Assumes no prior unapplied losses or carrybacks. |
+| `death_year_rrif_elections` | map[integer → [DeathYearRRIFElection](#deathyearrrifelection)] |  | {} |  | Joint elections on the deceased taxpayer's policy, assuming both partners meet T1032 residence and relationship requirements. Confirm survivor slip totals when the survivor transfers. |
+| `survivor_rrif_slips` | map[integer → list[Decimal, Decimal]] |  | {} |  | Surviving donor's pending year-end RRIF gross and withholding check. |
+| `booked_pension_splits` | map[integer → [BookedPensionSplit](#bookedpensionsplit)] |  | {} |  | Signed income and withholding allocated at a death before the snapshot. |
 | `spouse_rollover_at_death` | boolean |  | `False` |  | Assume eligible property rolls to the surviving spouse and qualifying registered designations are in place. |
+| `optional_t1_assessments` | list[[OptionalT1Assessment](#optionalt1assessment)] |  | [] |  | Externally assessed optional returns for separately identified eligible income. |
+| `estate_certificate` | [EstateCertificate](#estatecertificate) (optional) |  | — |  | Explicit Ontario probate application and estate value. |
+| `death_properties` | map[string → [DeathProperty](#deathproperty)] |  | {} |  | Appraisals, ownership, adjusted basis and elected treatment by native holding ID. |
+| `estate_t3_periods` | list[[EstateT3Period](#estatet3period)] |  | [] |  | Post-death Ontario estate returns in order, beginning at death. The payer settles estate tax on declared retained income. |
+| `pending_estate_t3` | list[[PendingEstateT3](#pendingestatet3)] |  | [] |  | Future unassessed estate periods administered by this payer at opening. |
 | `inherited_tax_balances` | list[[OpeningEstateTaxBalance](#openingestatetaxbalance)] |  | [] |  | Outstanding final or prior returns the owner pays for an inherited estate. |
 | `opening_activity` | [OpeningOntarioActivity](#openingontarioactivity) (optional) |  | — |  | Income and tax already booked before the opening month, with cash already reflected in balances. |
 | `opening_fx_realized` | Decimal |  | `0` |  | Net CAD foreign-cash gain or loss realized in the opening year before simulation. |
 | `opening_allocation_marginal_rate` | number (optional) | fraction | — |  | Opening year's cash allocation rate carried from a simulation snapshot. |
 | `opening_amt_carryforwards` | map[integer → Decimal] | CAD | {} |  | Unrecovered prior-7-year federal AMT carryforward balances keyed by origin tax year. |
+
+## SpousalRRSPActivity
+
+Contributor's unconsumed premiums at January 1 plus payments made this year, by cash year.
+
+| Field | Type | Unit | Default | Maps to | Description |
+|---|---|---|---|---|---|
+| `premiums` | map[integer → Decimal] |  | {} |  |  |
+| `rrsp_withdrawals` | Decimal |  | `0` |  |  |
+| `rrif_excess` | Decimal |  | `0` |  |  |
 
 ## OntarioTaxIndexation
 
@@ -115,14 +138,106 @@ A prior year's remaining tax balance as of the opening date.
 | `balance` | Decimal | CAD | **required** |  | CAD payable (positive) or refund receivable (negative). |
 | `settles_on` | date |  | **required** |  | Scheduled date for the cash payment or refund. |
 
+## DeathYearRRIFElection
+
+A joint T1032 election for ordinary RRIF receipts in the specified year of death.
+
+| Field | Type | Unit | Default | Maps to | Description |
+|---|---|---|---|---|---|
+| `donor` | `"deceased"` \\| `"survivor"` |  | **required** |  |  |
+| `fraction` | Decimal |  | **required** |  |  |
+| `married_months` | integer |  | **required** |  |  |
+| `survivor_annual_eligible` | Decimal (optional) |  | — |  |  |
+| `survivor_annual_withheld` | Decimal (optional) |  | — |  |  |
+
+## BookedPensionSplit
+
+| Field | Type | Unit | Default | Maps to | Description |
+|---|---|---|---|---|---|
+| `income` | Decimal |  | **required** |  |  |
+| `withholding` | Decimal |  | **required** |  |  |
+
+## OptionalT1Assessment
+
+Separately assessed eligible income excluded from the native final T1; associated cash is modeled separately.
+
+| Field | Type | Unit | Default | Maps to | Description |
+|---|---|---|---|---|---|
+| `balance` | Decimal | CAD | **required** |  | CAD payable (positive) or refund receivable (negative). |
+| `settles_on` | date |  | **required** |  | Scheduled date for the cash payment or refund. |
+| `return_type` | `"T1 rights or things"` \\| `"T1 partner or proprietor"` \\| `"T1 income from another GRE"` |  | **required** |  |  |
+| `source_ids` | list[string] |  | **required** |  |  |
+| `taxable_income` | Decimal |  | **required** |  |  |
+| `income_scope` | `"excluded_from_final_T1_and_T3"` |  | **required** |  |  |
+| `cash_treatment` | `"accounted_for_separately"` |  | **required** |  |  |
+| `previous_fiscal_end` | date (optional) |  | — |  |  |
+| `final_notice_on` | date (optional) |  | — |  |  |
+| `eligible_self_employment_extension` | boolean |  | `False` |  |  |
+
+## EstateCertificate
+
+A qualifying Ontario estate certificate applied for and issued under the post-2019 rules.
+
+| Field | Type | Unit | Default | Maps to | Description |
+|---|---|---|---|---|---|
+| `application_date` | date |  | **required** |  |  |
+| `probate_value` | Decimal |  | **required** |  | Estate value subject to probate, after eligible real-property encumbrances and exclusions. |
+
+## DeathProperty
+
+Death-date CAD appraisal of an identified native holding. Values cover the whole holding.
+
+| Field | Type | Unit | Default | Maps to | Description |
+|---|---|---|---|---|---|
+| `kind` | `"personal_residence"` \\| `"rental_no_cca"` \\| `"private_shares"` \\| `"corporate_shares"` \\| `"joint_brokerage"` \\| `"joint_bank"` |  | **required** |  |  |
+| `on` | date |  | **required** |  |  |
+| `market_value` | Decimal |  | **required** |  |  |
+| `adjusted_cost_base` | Decimal |  | **required** |  |  |
+| `beneficial_fraction` | Decimal |  | `1` |  |  |
+| `treatment` | `"market_value"` \\| `"spouse_rollover"` \\| `"full_principal_residence"` |  | **required** |  |  |
+
+## EstateT3Period
+
+Separate Ontario-resident estate return for retained domestic interest and eligible capital gains.
+
+| Field | Type | Unit | Default | Maps to | Description |
+|---|---|---|---|---|---|
+| `year_end` | date |  | **required** |  |  |
+| `status` | `"graduated_rate_estate"` \\| `"ordinary_testamentary"` |  | **required** |  |  |
+| `retained_interest` | Decimal |  | **required** |  |  |
+| `final_distribution` | boolean |  | `False` |  |  |
+| `net_capital_gain` | Decimal |  | `0` |  |  |
+
+## PendingEstateT3
+
+| Field | Type | Unit | Default | Maps to | Description |
+|---|---|---|---|---|---|
+| `death_on` | date |  | **required** |  |  |
+| `estate` | string |  | **required** |  |  |
+| `period` | [EstateT3Period](#estatet3period) |  | **required** |  |  |
+
 ## OpeningEstateTaxBalance
 
 | Field | Type | Unit | Default | Maps to | Description |
 |---|---|---|---|---|---|
 | `balance` | Decimal | CAD | **required** |  | CAD payable (positive) or refund receivable (negative). |
 | `settles_on` | date |  | **required** |  | Scheduled date for the cash payment or refund. |
+| `return_type` | `"T1"` \\| `"T3"` \\| `"Ontario estate administration tax"` \\| `"T1 rights or things"` \\| `"T1 partner or proprietor"` \\| `"T1 income from another GRE"` |  | `"T1"` |  |  |
+| `optional_assessment` | [OptionalT1Assessment](#optionalt1assessment) (optional) |  | — |  |  |
+| `filing_deadline` | date (optional) |  | — |  |  |
+| `t3_assessment` | [T3Assessment](#t3assessment) (optional) |  | — |  |  |
 | `tax_year` | integer |  | **required** |  |  |
 | `estate` | string |  | **required** |  |  |
+
+## T3Assessment
+
+| Field | Type | Unit | Default | Maps to | Description |
+|---|---|---|---|---|---|
+| `year_end` | date |  | **required** |  |  |
+| `status` | `"graduated_rate_estate"` \\| `"ordinary_testamentary"` |  | **required** |  |  |
+| `taxable_income` | Decimal |  | **required** |  |  |
+| `federal` | Decimal |  | **required** |  |  |
+| `ontario` | Decimal |  | **required** |  |  |
 
 ## OpeningOntarioActivity
 
@@ -288,6 +403,7 @@ Builds: `Person`.
 | `rrsp_room` | [CanadianRRSPRoom](#canadianrrsproom) (optional) |  | — |  | Shared room for dated RRSP contributions. |
 | `tfsa_room` | [CanadianTFSARoom](#canadiantfsaroom) (optional) |  | — |  | One shared contribution room for this owner. |
 | `estate_beneficiary` | string (optional) |  | — |  | Recipient of the residual estate and payer of its outstanding obligations. |
+| `opening_us_income` | [USIncomeOpening](#usincomeopening) (optional) |  | — |  | Income and payments booked before opening under US tax rules. |
 | `opening_assessed_tax` | number | USD | `0.0` |  | Opening U.S. return balance due at the April settlement. |
 | `opening_tax_refund` | number | USD | `0.0` |  | Opening U.S. return refund expected at the April settlement. |
 | `unpaid_bills_debt` | number | USD | `0.0` | `Person.unpaid_bills_debt` | Opening balance of unpaid bills carried into the first month's settlement. |
@@ -743,6 +859,7 @@ Builds: `RothIRA`.
 | `id` | string (optional) |  | — |  | Optional identifier for this account, unique across the spec. Required when another entry references it (a 401k's job, an event's target, a relative event's anchor). |
 | `balance` | number | CAD | `0.0` |  | Opening balance. |
 | `growth_pct` | number \\| `"economy"` | percent | `"economy"` |  | Annual return. |
+| `spousal_contributor` | string (optional) |  | — |  | Contributor spouse's person id for a designated spousal plan. |
 | `kind` | `"rrsp"` |  | **required** |  |  |
 | `owner_birth` | date |  | **required** |  | Full birth date for Canadian maturity rules. |
 | `convert_at_maturity` | boolean |  | **required** |  | Elect direct RRSP-to-RRIF transfer at maturity. |
@@ -754,6 +871,7 @@ Builds: `RothIRA`.
 | `id` | string (optional) |  | — |  | Optional identifier for this account, unique across the spec. Required when another entry references it (a 401k's job, an event's target, a relative event's anchor). |
 | `balance` | number | CAD | `0.0` |  | Opening balance. |
 | `growth_pct` | number \\| `"economy"` | percent | `"economy"` |  | Annual return. |
+| `spousal_contributor` | string (optional) |  | — |  | Contributor spouse's person id for a designated spousal plan. |
 | `opening_year` | [OpeningRRIFYear](#openingrrifyear) (optional) |  | — |  | This year's calculated minimum and withdrawals already posted before opening. |
 | `kind` | `"rrif"` |  | **required** |  |  |
 | `owner_birth` | date |  | **required** |  | Full birth date of the annuitant. |
@@ -943,6 +1061,37 @@ One person's assessed/planned room and deduction limits for all their RRSPs.
 | `available` | number | CAD | **required** |  | Total owner's available room at projection start. |
 | `annual_limits` | map[integer → number] |  | **required** |  | Published or assumed CAD TFSA dollar limits by calendar year after the opening year. |
 | `withdrawals_to_restore` | number | CAD | `0.0` |  | Withdrawals already made in the opening year to restore next January. |
+
+## USIncomeOpening
+
+Booked US return facts, including the income used for marketplace reconciliation.
+
+| Field | Type | Unit | Default | Maps to | Description |
+|---|---|---|---|---|---|
+| `entries` | list[[OpeningIncomeEntry](#openingincomeentry)] |  | [] |  |  |
+| `penalties` | map[string → number] |  | {} |  |  |
+| `amt_adjustments` | map[string → number] |  | {} |  |  |
+| `dependent_care_benefits` | number |  | `0` |  |  |
+| `payments` | [OpeningTaxPayments](#openingtaxpayments) (optional) |  | — |  |  |
+| `hsa_reimbursed_ytd` | number |  | `0` |  |  |
+| `agi_history` | map[integer → number] |  | {} |  |  |
+
+## OpeningTaxPayments
+
+US tax already withheld or paid in installments during the opening calendar year.
+
+| Field | Type | Unit | Default | Maps to | Description |
+|---|---|---|---|---|---|
+| `federal_withheld` | number |  | `0` |  |  |
+| `social_security_withheld` | number |  | `0` |  |  |
+| `medicare_withheld` | number |  | `0` |  |  |
+| `additional_medicare_withheld` | number |  | `0` |  |  |
+| `state_withheld` | number |  | `0` |  |  |
+| `federal_by_employer` | map[string → number] |  | {} |  |  |
+| `state_by_employer` | map[string → number] |  | {} |  |  |
+| `ss_by_employer` | map[string → number] |  | {} |  |  |
+| `medicare_by_employer` | map[string → number] |  | {} |  |  |
+| `estimated` | list[list[integer, number]] |  | [] |  |  |
 
 ## CarLoan
 
@@ -1195,6 +1344,9 @@ Builds: `LifeInsurance`.
 
 | Field | Type | Unit | Default | Maps to | Description |
 |---|---|---|---|---|---|
+| `current_premium_monthly` | number (optional) | USD/month | — |  | Current premium after policy increases. |
+| `premium_review_year` | integer (optional) |  | — |  |  |
+| `missed_premiums` | integer |  | `0` |  |  |
 | `kind` | `"life"` |  | **required** |  |  |
 | `id` | string (optional) |  | — |  | Optional identifier for this policy, unique across the spec. Required when another entry references it (a 401k's job, an event's target, a relative event's anchor). |
 | `policy` | `"term"` \\| `"whole"` |  | **required** | `LifeInsurance.policy_type` | Policy type. |
@@ -1222,6 +1374,7 @@ Builds: `Insurance`.
 
 | Field | Type | Unit | Default | Maps to | Description |
 |---|---|---|---|---|---|
+| `opening` | [PolicyOpening](#policyopening) (optional) |  | — |  | Existing claim and premium history. |
 | `kind` | `"health"` \\| `"disability"` \\| `"umbrella"` \\| `"ltc"` \\| `"auto"` \\| `"home"` \\| `"renters"` \\| `"flood"` \\| `"earthquake"` |  | **required** |  |  |
 | `id` | string (optional) |  | — |  | Optional identifier for this policy, unique across the spec. Required when another entry references it (a 401k's job, an event's target, a relative event's anchor). |
 | `company` | string |  | `"Insurer"` | `Insurance.company` | Insurer. |
@@ -1243,6 +1396,40 @@ Builds: `Insurance`.
 | `benefit_growth_pct` | number | percent | `0.0` | `Insurance.benefit_growth_pct` | ltc: inflation rider; the annual benefit (coverage_amount) and the lifetime maximum grow by this percent a year, compounded. |
 | `lifetime_benefit_max` | number (optional) | USD | — | `Insurance.lifetime_benefit_max` | ltc: the policy's lifetime benefit pool (unlimited when unset). |
 | `waive_premium_in_claim` | boolean |  | `True` | `Insurance.waive_premium_in_claim` | ltc: no premium for a year that starts while benefits are being paid. |
+
+## PolicyOpening
+
+Policy facts at the opening month, including benefits already in payment.
+
+| Field | Type | Unit | Default | Maps to | Description |
+|---|---|---|---|---|---|
+| `issue_year` | integer |  | **required** |  |  |
+| `premium_annual` | number | USD/year | **required** |  | Current annual renewal premium. |
+| `active` | boolean |  | `True` |  |  |
+| `premium_review_year` | integer (optional) |  | — |  |  |
+| `last_premium_paid` | list[integer, number] (optional) |  | — |  |  |
+| `claims_this_year` | integer |  | `0` |  |  |
+| `claims` | list[[InsuranceClaimRecord](#insuranceclaimrecord)] |  | [] |  |  |
+| `premiums_paid` | number |  | `0` |  |  |
+| `disability_benefits_paid` | number |  | `0` |  |  |
+| `disability_benefit` | list[string, number] (optional) |  | — |  | First payable month and monthly disability benefit. |
+| `marketplace_months` | map[integer → list[number, number, number]] |  | {} |  | Covered calendar months with enrollment premium, benchmark premium and advance credit. |
+| `estimated_advance` | list[integer, number] (optional) |  | — |  |  |
+
+## InsuranceClaimRecord
+
+A previously filed claim, including the settlement recognized before opening.
+
+| Field | Type | Unit | Default | Maps to | Description |
+|---|---|---|---|---|---|
+| `claim_id` | string |  | **required** |  |  |
+| `amount` | number |  | **required** |  |  |
+| `description` | string |  | **required** |  |  |
+| `claim_date` | integer |  | **required** |  |  |
+| `deductible` | number |  | **required** |  |  |
+| `status` | `"pending"` \\| `"approved"` \\| `"denied"` \\| `"settled"` |  | **required** |  |  |
+| `payout_amount` | number |  | `0` |  |  |
+| `settlement_date` | integer (optional) |  | — |  |  |
 
 ## Marketplace
 
@@ -1292,11 +1479,34 @@ Opt-in healthcare cost agents.
 
 | Field | Type | Unit | Default | Maps to | Description |
 |---|---|---|---|---|---|
+| `opening_medical_gross_ytd` | number |  | `0` |  |  |
+| `opening_medical_oop_ytd` | number |  | `0` |  |  |
+| `opening_medical_cost_ytd` | number |  | `0` |  |  |
+| `opening_medicare_cost_ytd` | number |  | `0` |  |  |
+| `opening_care` | [CareOpening](#careopening) (optional) |  | — |  |  |
 | `medical_costs` | boolean |  | `False` | `MedicalCosts` | Age-banded out-of-pocket medical costs. |
 | `medical_costs_annual` | number (optional) | USD/year | — | `MedicalCosts.annual_cost` | The person's own yearly medical cost (start-year dollars, medical inflation) instead of the configured age bands; implies medical_costs. |
 | `medicare` | boolean |  | `False` | `Medicare` | Medicare premiums and IRMAA from the eligibility age. |
 | `long_term_care` | boolean |  | `False` | `LongTermCare` | Long-term-care need: a monthly onset hazard from the configured start age, an episode in home care, assisted living or a nursing home (each with its cost and a higher death hazard), claimed against any ltc insurance. |
 | `medicaid` | boolean |  | `False` | `LongTermCare.medicaid` | Medicaid pays long-term care once countable assets are spent down to the limit (a spouse at home keeps the resource allowance); the person pays their income above the personal needs allowance. Without it an unpaid care cost becomes debt. Needs long_term_care. |
+
+## CareOpening
+
+Long-term care episode, lifetime elimination period and costs awaiting reimbursement.
+
+| Field | Type | Unit | Default | Maps to | Description |
+|---|---|---|---|---|---|
+| `months_remaining` | integer |  | `0` |  |  |
+| `setting` | string (optional) |  | — |  |  |
+| `episode_starts` | list[list[integer, integer]] |  | [] |  |  |
+| `months_total` | integer |  | `0` |  |  |
+| `pending_costs` | list[list[integer, number]] |  | [] |  |  |
+| `gross_charged` | number |  | `0` |  |  |
+| `net_cost_ytd` | number |  | `0` |  |  |
+| `medicaid_paid_ytd` | number |  | `0` |  |  |
+| `prior_month_income` | number |  | `0` |  |  |
+| `prior_month_spouse_income` | number |  | `0` |  |  |
+| `random_state` | list[integer, list[integer], number (optional)] (optional) |  | — |  |  |
 
 ## Donation
 
@@ -1495,6 +1705,7 @@ Builds: `Corporation`.
 | `id` | string |  | **required** |  | Unique corporation id. |
 | `name` | string |  | **required** |  | Name of the corporation. |
 | `shareholder` | string |  | **required** |  | Person who wholly owns the corporation. |
+| `shareholder_basis` | Decimal (optional) |  | — |  | CAD adjusted cost base of the shareholder’s equity. |
 | `cash` | Decimal | CAD | **required** |  | Opening corporate CAD cash. |
 | `fiscal_year_end_month` | integer |  | `12` |  | Last month of the fiscal year, closing on its last day. |
 | `shortfall_dividends_from` | date (optional) |  | — |  | First date when the corporate_dividend withdrawal step can use this corporation. |

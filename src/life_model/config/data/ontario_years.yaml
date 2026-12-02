@@ -11,6 +11,8 @@
   oas_age_75_increase: ".10"
   federal_age_amount: 9208
   federal_age_threshold: 46432
+  ontario_spouse_amount: 11029
+  ontario_spouse_threshold: 1103
   ontario_basic_amount: 12989
   ontario_age_amount: 6342
   ontario_age_threshold: 47210
@@ -46,6 +48,9 @@
   oas_age_75_increase: ".10"
   federal_age_amount: 9447
   federal_age_threshold: 47639
+  # Projected from TD1ON 2026 using the 2027 Ontario indexation factor (2.1%).
+  ontario_spouse_amount: 11261
+  ontario_spouse_threshold: 1126
   ontario_basic_amount: 13261
   ontario_age_amount: 6475
   ontario_age_threshold: 48201

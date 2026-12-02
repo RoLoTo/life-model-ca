@@ -36,7 +36,7 @@ def medical_inflation_factor(model: "LifeModel", year: int) -> float:
         premium = model.config.healthcare.medical_inflation_premium
         # Build up from the nearest cached earlier year to keep the fill linear overall.
         base_year = model.start_year
-        factor = 1.0
+        factor = cache.get(base_year, 1.0)
         for cached_year in cache:
             if base_year < cached_year <= year:
                 base_year = cached_year

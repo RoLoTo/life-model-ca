@@ -340,6 +340,8 @@ class LongTermCare(LifeModelAgent):
     # --- stages ---
 
     def on_year_start(self):
+        if self.model.month != 1:
+            return
         self._months_this_year = []
         self.medicaid_paid_this_year = 0.0
 

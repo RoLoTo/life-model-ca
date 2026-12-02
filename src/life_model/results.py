@@ -150,6 +150,7 @@ class RunResult:
         monthly_balance_sheets: pd.DataFrame | None = None,
         monthly_positions: pd.DataFrame | None = None,
         canadian_tax_returns: list[dict] | None = None,
+        estate_tax_returns: list[dict] | None = None,
         canadian_opening_tax: list[dict] | None = None,
         seed: int | None = None,
         spec: Any | None = None,
@@ -169,6 +170,8 @@ class RunResult:
         self._monthly_positions = monthly_positions
         #: Canadian tax returns in nominal CAD, in tax-year order.
         self.canadian_tax_returns = list(canadian_tax_returns or ())
+        #: Assessed Canadian estate returns, separate from the personal returns of their payers.
+        self.estate_tax_returns = list(estate_tax_returns or ())
         #: Opening Canadian tax balances in nominal CAD.
         self.canadian_opening_tax = list(canadian_opening_tax or ())
         self.seed = seed
@@ -203,6 +206,10 @@ class RunResult:
         result = cls(
             tax_returns=model.tax_returns,
             canadian_tax_returns=canadian_returns,
+            estate_tax_returns=[
+                {**entry.to_record(), "payer": (policy.estate_payer or policy.owner).spec_id}
+                for policy in policies for entry in policy.inherited_tax_balances if entry.return_type != "T1"
+            ],
             canadian_opening_tax=opening_tax,
             seed=model.initial_seed if model.initial_seed is not None else getattr(model, "_seed", None),
             spec=spec,
@@ -433,6 +440,7 @@ class RunResult:
             ),
             monthly_positions=deflate(self.monthly_positions, ["balance"], "year"),
             canadian_tax_returns=self.canadian_tax_returns,
+            estate_tax_returns=self.estate_tax_returns,
             canadian_opening_tax=self.canadian_opening_tax,
             seed=self.seed,
             spec=self.spec,
@@ -478,6 +486,8 @@ class RunResult:
             meta["has_monthly_positions"] = True
         if self.canadian_tax_returns:
             meta["canadian_tax_returns"] = self.canadian_tax_returns
+        if self.estate_tax_returns:
+            meta["estate_tax_returns"] = self.estate_tax_returns
         if self.canadian_opening_tax:
             meta["canadian_opening_tax"] = self.canadian_opening_tax
         return meta
@@ -579,6 +589,7 @@ class RunResult:
             monthly_balance_sheets=read("monthly_balance_sheets"),
             monthly_positions=read("monthly_positions") if meta.get("has_monthly_positions") else None,
             canadian_tax_returns=meta.get("canadian_tax_returns"),
+            estate_tax_returns=meta.get("estate_tax_returns"),
             canadian_opening_tax=meta.get("canadian_opening_tax"),
             seed=meta.get("seed"),
             spec=meta.get("spec"),

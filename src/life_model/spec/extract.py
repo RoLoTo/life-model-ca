@@ -32,6 +32,7 @@ from typing import Any, Literal, cast
 
 from ..account.bank import COMPOUNDING_PERIODS
 from ..config.financial_config import FinancialConfig
+from . import insurance_state
 from . import schema as s
 from .builder import (
     ACCOUNT_KIND_ORDER,
@@ -189,6 +190,7 @@ class _Extractor:
                     id=self.item_id(corp),
                     name=corp.name,
                     shareholder=self.pid(corp.shareholder),
+                    shareholder_basis=getattr(corp, "shareholder_basis", None),
                     cash=corp.cash,
                     fiscal_year_end_month=corp.fiscal_year_end_month,
                     shortfall_dividends_from=corp.shortfall_dividends_from,
@@ -278,6 +280,10 @@ class _Extractor:
                         inherited.append(s.OpeningEstateTaxBalance(
                             estate=getattr(entry, "estate", None) or source.owner.name,
                             tax_year=entry.tax_year, balance=balance, settles_on=entry.settlement,
+                            return_type=getattr(entry, "return_type", "T1"),
+                            t3_assessment=getattr(entry, "t3_assessment", None),
+                            optional_assessment=getattr(entry, "optional_assessment", None),
+                            filing_deadline=getattr(entry, "filing_deadline", None),
                         ))
             activity = policy.year_to_date(self.start)
             opening_activity = s.OpeningOntarioActivity(**activity) if any(activity.values()) else None
@@ -285,7 +291,21 @@ class _Extractor:
             tax = tax.model_copy(
                 update={
                     "opening_activity": opening_activity,
+                    "opening_spousal_rrsp": policy.spousal_activity.snapshot(self.start),
+                    "rrif_split_fraction": policy.rrif_split_fraction,
+                    "booked_pension_splits": {
+                        year: s.BookedPensionSplit(income=income, withholding=withheld)
+                        for year, (income, withheld) in policy.booked_pension_splits.items() if year == self.start
+                    },
+                    "survivor_rrif_slips": {
+                        year: slips for year, slips in policy.survivor_rrif_slips.items() if year == self.start
+                    },
                     "inherited_tax_balances": inherited,
+                    "pending_estate_t3": [
+                        s.PendingEstateT3(estate=estate, period=period, death_on=death) for source in self.model.ontario_taxpayers.values()
+                        if source is policy or source.estate_payer is policy.owner
+                        for estate, death, period in source.pending_estate_t3
+                    ],
                     "opening_fx_realized": pool.realized.get(self.start, Decimal(0)) if pool else Decimal(0),
                     "opening_balances": outstanding,
                     "opening_amt_carryforwards": amt_cf,
@@ -307,7 +327,15 @@ class _Extractor:
         elif tax is not None:
             (policy,) = self.model.ontario_taxpayers.values()
             tax = self.opening_ontario_tax(tax, policy)
+        from ..healthcare.inflation import medical_inflation_factor
+
+        price_level = 1.0
+        registries = self.model.registries
+        health_registries = (registries.medical_costs, registries.long_term_care, registries.medicare)
+        if any(registry.get_all_items() for registry in health_registries):
+            price_level = medical_inflation_factor(self.model, self.start)
         return s.Meta(
+            opening_medical_price_factor=price_level,
             ontario_retirement_tax=tax,
             name=src.name if src is not None else "household",
             description=src.description if src is not None else None,
@@ -424,6 +452,9 @@ class _Extractor:
                 if person.estate_beneficiary is not None and not person.estate_beneficiary.is_deceased else None
             ),
             unpaid_bills_debt=person.debt,
+            opening_us_income=(
+                insurance_state.income_opening(person) if person not in self.model.ontario_taxpayers else None
+            ),
             opening_assessed_tax=person.taxes_owed if person not in self.model.ontario_taxpayers else 0,
             opening_tax_refund=person.tax_refund_due if person not in self.model.ontario_taxpayers else 0,
             debts=_sorted(self.debts(person, housing), DEBT_KIND_ORDER),
@@ -674,6 +705,8 @@ class _Extractor:
             ),
             None,
         )
+        if room is None:
+            room = getattr(person, "rrsp_room", None)
         if room is None:
             return None
         if not self.stepped:
@@ -955,6 +988,8 @@ class _Extractor:
                 "balance": account.balance,
                 "growth_pct": _growth(account._growth_rate_override),
                 "owner_birth": account.owner_birth,
+                "spousal_contributor": self.pid(account.spousal_contributor)
+                if account.spousal_contributor is not None and not account.spousal_contributor.is_deceased else None,
             }
             if account.rrif_since is None:
                 out.append(s.RRSP(kind="rrsp", convert_at_maturity=account.convert_at_maturity, **common))
@@ -1408,6 +1443,9 @@ class _Extractor:
                     policy="whole" if whole else "term",
                     death_benefit=policy.death_benefit,
                     premium_monthly=policy.base_monthly_premium,
+                    current_premium_monthly=_none_if(policy.monthly_premium, policy.base_monthly_premium),
+                    premium_review_year=policy.premium_review_year,
+                    missed_premiums=policy.consecutive_missed_payments,
                     term_years=policy.term_years,
                     premium_schedule=cast(Any, schedule),
                     premium_increase_pct=increase,
@@ -1426,8 +1464,10 @@ class _Extractor:
             )
         general_cfg = self.config.insurance.general
         for policy in self.model.registries.general_insurance_policies.get_items(person):
-            if not policy.is_active:
-                continue
+            has_history = (
+                self.stepped or policy.claims_history or policy.disability_claim or policy.premium_review_year
+                or not policy.is_active or getattr(policy, "has_opening", False)
+            )
             kind = "ltc" if policy.insurance_type.name == "LONG_TERM_CARE" else policy.insurance_type.name.lower()
             out.append(
                 s.GeneralInsurance(
@@ -1435,6 +1475,7 @@ class _Extractor:
                     id=self.item_id(policy),
                     company=policy.company,
                     premium_annual=policy.base_annual_premium,
+                    opening=insurance_state.policy_opening(policy) if has_history else None,
                     coverage_amount=policy.coverage_amount,
                     deductible=policy.deductible,
                     coverage_start_age=_none_if(policy.coverage_start_age, person.age),
@@ -1496,7 +1537,19 @@ class _Extractor:
 
     def healthcare(self, person) -> s.Healthcare | None:
         override = next((agent.annual_cost_override for agent in person.medical_costs), None)
+        medical = next(iter(person.medical_costs), None)
+        care = next(iter(person.long_term_care), None)
+        mid_year = self.model.month != 1
         flags = s.Healthcare(
+            opening_medical_gross_ytd=medical.gross_costs_ytd if medical and mid_year else 0,
+            opening_medical_oop_ytd=medical.oop_ytd if medical and mid_year else 0,
+            opening_medical_cost_ytd=medical.stat_medical_costs if medical and mid_year else 0,
+            opening_medicare_cost_ytd=sum(m.stat_medical_costs for m in person.medicare) if mid_year else 0,
+            opening_care=(
+                insurance_state.care_opening(care)
+                if care and (self.stepped or care.in_care or care.episode_starts or getattr(care, "has_opening", False))
+                else None
+            ),
             medical_costs=bool(person.medical_costs) and override is None,
             medical_costs_annual=override,
             medicare=bool(person.medicare),

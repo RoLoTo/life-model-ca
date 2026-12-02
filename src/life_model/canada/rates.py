@@ -23,6 +23,8 @@ class OntarioRates(BaseModel):
     oas_age_75_increase: Decimal
     federal_age_amount: int
     federal_age_threshold: int
+    ontario_spouse_amount: int
+    ontario_spouse_threshold: int
     ontario_basic_amount: int
     ontario_age_amount: int
     ontario_age_threshold: int
@@ -115,6 +117,8 @@ def project_ontario_income_tax_rates(
         "employment_amount",
         "federal_age_amount",
         "federal_age_threshold",
+        "ontario_spouse_amount",
+        "ontario_spouse_threshold",
         "ontario_basic_amount",
         "ontario_age_amount",
         "ontario_age_threshold",

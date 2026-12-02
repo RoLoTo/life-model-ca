@@ -113,6 +113,8 @@ class MedicalCosts(LifeModelAgent):
         return self._share_of(remaining)
 
     def on_year_start(self):
+        if self.model.month != 1:
+            return
         self.gross_costs_ytd = 0.0
         self.oop_ytd = 0.0
 

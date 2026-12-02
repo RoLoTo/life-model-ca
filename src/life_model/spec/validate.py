@@ -983,6 +983,11 @@ class _SpecChecker:
         ira_ids = {a.id for a in p.accounts if a.kind == "traditional_ira" and a.id is not None}
         for j, account in enumerate(p.accounts):
             apath = f"{path}.accounts[{j}]"
+            if isinstance(account, (s.RRSP, s.RRIF)) and account.spousal_contributor is not None:
+                pair = {p.id, account.spousal_contributor}
+                eligible = any(set(m.spouses) == pair for m in self.spec.relationships.marriages)
+                if not eligible or not all(self.ontario_settings_for(pid) for pid in pair):
+                    self.error(f"{apath}.spousal_contributor", "configure the two Ontario spouses and their relationship")
             if isinstance(account, s.Annuity) and account.in_payout:
                 if not account.payout_monthly:
                     self.error(f"{apath}.payout_monthly", "an annuity in payout needs its payout_monthly.")
@@ -2000,7 +2005,10 @@ class _SpecChecker:
     def check_rrsp_contribution(self, event: s.RRSPContributeEvent, path: str, item_ids: dict) -> None:
         for field, ident, kind in (("bank", event.bank, s.BankAccount), ("account", event.account, s.RRSP)):
             target = item_ids.get(ident)
-            if target is None or target[0] != event.person or not isinstance(target[2], kind):
+            allowed = target is not None and (
+                target[0] == event.person or (field == "account" and getattr(target[2], "spousal_contributor", None) == event.person)
+            )
+            if not allowed or not isinstance(target[2], kind):
                 self.error(f"{path}.{field}", "must reference the contributor's own bank account or RRSP, respectively")
             elif field == "bank" and target[2].reserve:
                 self.error(f"{path}.bank", "the contribution must use available bank cash")

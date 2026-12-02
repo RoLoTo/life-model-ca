@@ -565,8 +565,10 @@ class LiquidityForecast:
             amount = source.amount
             if action == "rrsp_contribute":
                 account = self.items.get(source.account)
-                if amount is None and account is not None and account.room is not None:
-                    amount = account.room.forecast_contribution(source.deduction_year, year, source.room_fraction)
+                bank = self.items.get(source.bank)
+                room = getattr(bank.owner, "rrsp_room", None) if bank is not None else None
+                if amount is None and account is not None and room is not None:
+                    amount = room.forecast_contribution(source.deduction_year, year, source.room_fraction)
                 self.rrsp[source.deduction_year] += float(amount or 0)
             self._outflow(index, day, amount)
             if action == "reserve_cash" and self.in_window(source.release_on):

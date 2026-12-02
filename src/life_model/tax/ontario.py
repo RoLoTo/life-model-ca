@@ -96,7 +96,9 @@ def income_tax(
     donations: Decimal = _ZERO,
     net_capital_gain: Decimal = _ZERO,
     amt_carryforward_available: Decimal = _ZERO,
+    final_net_capital_loss: Decimal = _ZERO,
     death_year: bool = False,
+    supported_spouse_income: Decimal | None = None,
 ) -> OntarioTax:
     """CAD estimate for the supported T1/ON428/T691 income subset."""
     rates = ontario_rates(year) if projected_rates is None else projected_rates
@@ -121,7 +123,11 @@ def income_tax(
     threshold = D(rates.oas_recovery_threshold) if oas_threshold is None else oas_threshold
     oas_recovery = money(min(oas_benefits, max(_ZERO, income - threshold) * rates.oas_recovery_rate))
     income -= oas_recovery
-    taxable = max(_ZERO, income - taxable_income_deduction)
+    if final_net_capital_loss < 0 or (final_net_capital_loss and not death_year):
+        raise ValueError("Net capital loss against other income requires a final return")
+    # Use net income before death-year loss relief for benefit repayments and income-tested credits.
+    reported_income = max(_ZERO, income - final_net_capital_loss)
+    taxable = max(_ZERO, reported_income - taxable_income_deduction)
     claimed = min(donations, money(income * _DONATION_INCOME_LIMIT))
     low_gifts = min(claimed, _DONATION_LOW_TIER)
     high_gifts = claimed - low_gifts
@@ -150,15 +156,22 @@ def income_tax(
         else _ZERO
     )
     payroll_credits = base_cpp + ei
+    federal_spouse = provincial_spouse = _ZERO
+    if supported_spouse_income is not None:
+        federal_spouse = max(_ZERO, basic_federal - supported_spouse_income)
+        provincial_spouse = max(
+            _ZERO, rates.ontario_spouse_amount - max(_ZERO, supported_spouse_income - rates.ontario_spouse_threshold)
+        )
     federal_credits = (
-        basic_federal
+        federal_spouse
+        + basic_federal
         + age_federal
         + min(eligible_pension, 2000)
         + payroll_credits
         + min(salary, rates.employment_amount)
     ) * rates.federal_brackets[0][1]
     provincial_credits = (
-        rates.ontario_basic_amount + age_ontario + min(eligible_pension, rates.ontario_pension_limit) + payroll_credits
+        provincial_spouse + rates.ontario_basic_amount + age_ontario + min(eligible_pension, rates.ontario_pension_limit) + payroll_credits
     ) * rates.ontario_brackets[0][1]
     federal_dividend_credit = money(taxable_dividends * rates.federal_noneligible_dividend_credit) + money(
         taxable_eligible * rates.federal_eligible_dividend_credit
@@ -212,7 +225,7 @@ def income_tax(
     reduction = max(_ZERO, min(before_reduction, 2 * rates.ontario_basic_reduction - before_reduction))
     premium = sum(min(D(cap), D(rate) * max(_ZERO, taxable - threshold)) for threshold, cap, rate in _HEALTH_PREMIUM)
     return OntarioTax(
-        income,
+        reported_income,
         taxable,
         money(federal),
         money(before_reduction - reduction),

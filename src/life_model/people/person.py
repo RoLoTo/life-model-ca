@@ -1760,7 +1760,7 @@ class Person(LifeModelAgent):
                 if joint is None:
                     continue
                 if account.person is self and not joint.is_deceased:
-                    if isinstance(account, BrokerageAccount):
+                    if isinstance(account, BrokerageAccount) and self not in self.model.ontario_taxpayers:
                         account.step_up_basis_at_death(0.5)
                     registry.unregister(self, account)
                     registry.register(joint, account)
@@ -1779,7 +1779,7 @@ class Person(LifeModelAgent):
                         )
                     )
                 elif joint is self:
-                    if isinstance(account, BrokerageAccount):
+                    if isinstance(account, BrokerageAccount) and self not in self.model.ontario_taxpayers:
                         account.step_up_basis_at_death(0.5)
                     account.joint_owner = None
                     if hasattr(account, "joint_primary"):

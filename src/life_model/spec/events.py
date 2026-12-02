@@ -1149,8 +1149,8 @@ def _rrsp_contribute(builder: "_Builder", person, event: s.RRSPContributeEvent) 
     account = builder.built.items.get(event.account)
     if not isinstance(bank, BankAccount) or not isinstance(account, CanadianRetirementAccount):
         raise TypeError("The funding bank and RRSP must be open on the contribution date")
-    if bank.owner is not person or account.owner is not person:
-        raise ValueError("The bank and RRSP must belong to the contributor")
+    if bank.owner is not person:
+        raise ValueError("The funding bank must belong to the contributor")
     assert event.at.year is not None and event.at.month is not None and event.at.day is not None
     account.contribute_from(
         bank,

@@ -141,6 +141,7 @@ class Insurance(LifeModelAgent):
         # State tracking
         self.is_active = True
         self.policy_start_year = self.model.year
+        self.premium_review_year: int | None = None
         self.claims_history: list[InsuranceClaim] = []
         self.claims_this_year = 0
 
@@ -167,7 +168,7 @@ class Insurance(LifeModelAgent):
             raise ValueError("marketplace coverage is a HEALTH policy")
         self.marketplace = marketplace
         #: This year's covered months: ``(enrollment premium, SLCSP premium, advance credit)`` (Form 1095-A).
-        self.ptc_months: list[tuple[float, float, float]] = []
+        self.ptc_months: dict[int, tuple[float, float, float]] = {}
         self._advance_estimate: tuple[int, float] | None = None
 
         # Register with model
@@ -434,7 +435,10 @@ class Insurance(LifeModelAgent):
         if self.marketplace is not None:
             self._marketplace_month()
             return
-        if self.model.is_year_start and self.is_coverage_active and self.disability_claim is None:
+        review = self.model.is_year_start and self.premium_review_year != self.model.year
+        if review:
+            self.premium_review_year = self.model.year
+        if review and self.is_coverage_active and self.disability_claim is None:
             if self._premium_waived():
                 self.model.event_log.add(
                     Event(f"{self.person.name}'s {self.company} long-term-care premium is waived during the claim")
@@ -444,15 +448,15 @@ class Insurance(LifeModelAgent):
         self._pay_disability_benefit()
 
     def _marketplace_month(self) -> None:
-        if self.model.is_year_start:
-            self.ptc_months = []
+        if self.model.month == 1:
+            self.ptc_months.clear()
         if self.person.is_deceased or not self.is_coverage_active:
             return
         premium = self.annual_premium / 12
         growth = self.annual_premium / self.base_annual_premium if self.base_annual_premium else 1.0
         slcsp = self.marketplace.slcsp_monthly * growth
         advance = self._advance_monthly(premium, slcsp)
-        self.ptc_months.append((premium, slcsp, advance))
+        self.ptc_months[self.model.month] = (premium, slcsp, advance)
         self.person.spending.add_expense(premium - advance, category="insurance_premium")
         self.stat_premiums_paid += premium - advance
 

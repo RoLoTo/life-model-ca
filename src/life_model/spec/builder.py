@@ -52,6 +52,7 @@ from typing import Any, cast
 from ..config.financial_config import FinancialConfig
 from ..model import LifeModel, LifeModelAgent
 from ..people.family import Family
+from . import insurance_state
 from . import schema as s
 
 
@@ -300,6 +301,8 @@ def create_model(
         start_month=start_month,
         collect=collect,
     )
+    if meta.opening_medical_price_factor != 1:
+        model._medical_inflation_factors = {model.year: meta.opening_medical_price_factor}
     if collect_positions:
         model.collect_positions = True
     return model
@@ -474,6 +477,7 @@ class _Builder:
             estimated_payments=_estimated_payments(p.estimated_payments),
             unpaid_bills_debt=p.unpaid_bills_debt,
         )
+        insurance_state.restore_income(person, p.opening_us_income)
         if p.opening_assessed_tax or p.opening_tax_refund:
             if self.spec.meta.ontario_settings_for(p.id, sole_person=len(self.spec.people) == 1) is not None:
                 raise ValueError("Use dated Ontario opening balances for this taxpayer")
@@ -606,6 +610,14 @@ class _Builder:
         if self.built.life_events is None:
             self.built.life_events = LifeEvents(self.model)
         return self.built.life_events
+
+    def build_rrsp_room(self, person, person_spec):
+        from ..account.canadian import RRSPContributionRoom
+
+        data = person_spec.rrsp_room
+        if data is not None and person.unique_id not in self.rrsp_rooms:
+            self.rrsp_rooms[person.unique_id] = RRSPContributionRoom(person, **data.model_dump())
+        return self.rrsp_rooms.get(person.unique_id)
 
     def build_account(self, person, person_spec: s.Person, account: Any):
         kind = account.kind
@@ -794,21 +806,9 @@ class _Builder:
                 **invest,
             )
         if kind in ("rrsp", "rrif"):
-            from ..account.canadian import CanadianRetirementAccount, RRSPContributionRoom
+            from ..account.canadian import CanadianRetirementAccount
 
-            room = None
-            data = person_spec.rrsp_room
-            if kind == "rrsp" and data is not None:
-                if person.unique_id not in self.rrsp_rooms:
-                    self.rrsp_rooms[person.unique_id] = RRSPContributionRoom(
-                        person,
-                        available=data.available,
-                        annual_additions=data.annual_additions,
-                        deduction_limits=data.deduction_limits,
-                        annual_dollar_limits=data.annual_dollar_limits,
-                        pension_adjustments=data.pension_adjustments,
-                    )
-                room = self.rrsp_rooms[person.unique_id]
+            room = self.build_rrsp_room(person, person_spec) if kind == "rrsp" else None
             return CanadianRetirementAccount(
                 person,
                 balance=account.balance,
@@ -822,6 +822,7 @@ class _Builder:
                     if kind == "rrif" and account.opening_year is not None else None
                 ),
                 room=room,
+                spousal_contributor=self.person(account.spousal_contributor) if account.spousal_contributor else None,
             )
         if kind == "tfsa":
             from decimal import Decimal
@@ -1176,7 +1177,7 @@ class _Builder:
                 increase = PremiumIncreaseType.AGE_BANDED
             else:
                 increase = policy.premium_increase_pct
-            return LifeInsurance(
+            life = LifeInsurance(
                 owner=person,
                 policy_type=LifeInsuranceType[policy.policy.upper()],
                 death_benefit=policy.death_benefit,
@@ -1193,10 +1194,15 @@ class _Builder:
                 loan_balance=policy.loan_balance or 0.0,
                 premiums_paid=policy.premiums_paid,
             )
+            if policy.current_premium_monthly is not None:
+                life.monthly_premium = policy.current_premium_monthly
+            life.premium_review_year = policy.premium_review_year
+            life.consecutive_missed_payments = policy.missed_premiums
+            return life
         from ..insurance.general_insurance import Insurance, InsuranceType
 
         kind = "LONG_TERM_CARE" if policy.kind == "ltc" else policy.kind.upper()
-        return Insurance(
+        general = Insurance(
             owner=person,
             insurance_type=InsuranceType[kind],
             company=policy.company,
@@ -1219,6 +1225,9 @@ class _Builder:
             lifetime_benefit_max=policy.lifetime_benefit_max,
             waive_premium_in_claim=policy.waive_premium_in_claim,
         )
+
+        insurance_state.restore_policy(general, policy.opening)
+        return general
 
     # --- SS, healthcare, giving ---
 
@@ -1395,6 +1404,7 @@ class _Builder:
             active_tax_rate_pct=spec.active_tax_rate_pct,
         )
         corp.spec_id = spec.id
+        corp.shareholder_basis = spec.shareholder_basis
         corp.payables = {
             key: Payable(facts.amount, facts.due, redeem_investments=facts.redeem_investments)
             for key, facts in spec.payables.items()
@@ -1536,11 +1546,16 @@ class _Builder:
             if p.healthcare is not None:
                 person = self.person(p.id)
                 if p.healthcare.medical_costs or p.healthcare.medical_costs_annual is not None:
-                    MedicalCosts(person, annual_cost=p.healthcare.medical_costs_annual)
+                    medical = MedicalCosts(person, annual_cost=p.healthcare.medical_costs_annual)
+                    medical.gross_costs_ytd = p.healthcare.opening_medical_gross_ytd
+                    medical.oop_ytd = p.healthcare.opening_medical_oop_ytd
+                    medical.stat_medical_costs = p.healthcare.opening_medical_cost_ytd
                 if p.healthcare.medicare:
-                    Medicare(person)
+                    medicare = Medicare(person)
+                    medicare.stat_medical_costs = p.healthcare.opening_medicare_cost_ytd
                 if p.healthcare.long_term_care:
-                    LongTermCare(person, medicaid=p.healthcare.medicaid)
+                    care = LongTermCare(person, medicaid=p.healthcare.medicaid)
+                    insurance_state.restore_care(care, p.healthcare.opening_care)
 
         # Build-time events (claiming age, fixed death age) adjust constructor inputs; resolve
         # them now that every Person exists (their ages anchor get_year_at_age).
@@ -1556,6 +1571,9 @@ class _Builder:
         for p in people:
             self.attach_policies(self.person(p.id), p)
 
+        for p in people:
+            if p.rrsp_room is not None:
+                self.build_rrsp_room(self.person(p.id), p)
         for marriage in spec.relationships.marriages:
             if marriage.year is None or marriage.year <= self.model.start_year:
                 head, spouse = (self.person(pid) for pid in marriage.spouses)
@@ -1728,8 +1746,21 @@ def _populate(model: LifeModel, spec: s.HouseholdSpec) -> BuiltHousehold:
             opening_allocation_marginal_rate=settings.opening_allocation_marginal_rate,
             opening_activity=settings.opening_activity,
             inherited_tax_balances=settings.inherited_tax_balances,
+            optional_t1_assessments=settings.optional_t1_assessments,
+            estate_certificate=settings.estate_certificate,
+            death_properties=settings.death_properties,
+            estate_t3_periods=settings.estate_t3_periods,
+            pending_estate_t3=settings.pending_estate_t3,
             opening_fx_realized=settings.opening_fx_realized,
+            opening_spousal_rrsp=settings.opening_spousal_rrsp,
+            spouse_credit_years=settings.spouse_credit_years,
+            eligible_rrif_withholding=settings.eligible_rrif_withholding,
             rrif_split_fraction=settings.rrif_split_fraction,
+            death_year_rrif_elections=settings.death_year_rrif_elections,
+            final_loss_prior_deductions=settings.final_loss_prior_deductions,
+            survivor_rrif_slips=settings.survivor_rrif_slips,
+            booked_pension_splits={year: (entry.income, entry.withholding)
+                                  for year, entry in settings.booked_pension_splits.items()},
             spouse_rollover_at_death=settings.spouse_rollover_at_death,
             opening_amt_carryforwards=dict(settings.opening_amt_carryforwards),
         )

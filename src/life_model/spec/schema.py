@@ -35,6 +35,7 @@ from typing import Annotated, Any, ClassVar, Literal
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 
+
 #: Version of the spec format written by :func:`life_model.spec.io.dump`.
 SPEC_VERSION = 1
 
@@ -136,9 +137,101 @@ class OpeningOntarioTaxBalance(SpecModel):
     settles_on: date = spec_field(description="Scheduled date for the cash payment or refund.")
 
 
+class T3Assessment(SpecModel):
+    year_end: date
+    status: Literal["graduated_rate_estate", "ordinary_testamentary"]
+    taxable_income: CashAmount
+    federal: CashAmount
+    ontario: CashAmount
+
+
+class EstateCertificate(SpecModel):
+    """A qualifying Ontario estate certificate applied for and issued under the post-2019 rules."""
+
+    application_date: date
+    probate_value: CashAmount = spec_field(description="Estate value subject to probate, after eligible real-property encumbrances and exclusions.")
+
+
+OptionalT1Type = Literal["T1 rights or things", "T1 partner or proprietor", "T1 income from another GRE"]
+
+
+class OptionalT1Assessment(OpeningOntarioTaxBalance):
+    """Separately assessed eligible income excluded from the native final T1; associated cash is modeled separately."""
+
+    return_type: OptionalT1Type
+    source_ids: list[Identifier] = Field(min_length=1)
+    taxable_income: CashAmount
+    income_scope: Literal["excluded_from_final_T1_and_T3"]
+    cash_treatment: Literal["accounted_for_separately"]
+    previous_fiscal_end: date | None = None
+    final_notice_on: date | None = None
+    eligible_self_employment_extension: bool = False
+
+    @model_validator(mode="after")
+    def validate_period(self):
+        if (self.return_type == "T1 rights or things") != (self.previous_fiscal_end is None):
+            raise ValueError("Supply the prior business or other GRE fiscal year-end for stub-period income")
+        if (self.return_type == "T1 rights or things") != (self.final_notice_on is not None):
+            raise ValueError("A rights or things election requires the final assessment notice date for its filing deadline")
+        if self.previous_fiscal_end and (self.previous_fiscal_end.month, self.previous_fiscal_end.day) == (12, 31):
+            raise ValueError("A separate stub-period return requires a non-calendar fiscal year")
+        return self
+
+
 class OpeningEstateTaxBalance(OpeningOntarioTaxBalance):
+    return_type: Literal["T1", "T3", "Ontario estate administration tax"] | OptionalT1Type = "T1"
+    optional_assessment: OptionalT1Assessment | None = None
+    filing_deadline: date | None = None
+    t3_assessment: T3Assessment | None = None
     tax_year: Year
     estate: str
+
+
+class DeathProperty(SpecModel):
+    """Death-date CAD appraisal of an identified native holding. Values cover the whole holding."""
+
+    kind: Literal["personal_residence", "rental_no_cca", "private_shares", "corporate_shares", "joint_brokerage", "joint_bank"]
+    on: date
+    market_value: CashAmount
+    adjusted_cost_base: CashAmount
+    beneficial_fraction: Annotated[Decimal, Field(gt=0, le=1)] = Decimal(1)
+    treatment: Literal["market_value", "spouse_rollover", "full_principal_residence"]
+    # With an eligible spouse transfer, market_value affirms a subsection 70(6.2) election.
+
+    @model_validator(mode="after")
+    def check_property(self):
+        if self.kind.startswith("joint_") != (self.beneficial_fraction < 1):
+            raise ValueError("State the deceased's fractional beneficial ownership for a joint position")
+        if self.treatment == "full_principal_residence" and self.kind != "personal_residence":
+            raise ValueError("Full principal residence designation requires a qualifying residence")
+        if self.kind == "joint_bank" and self.adjusted_cost_base != self.market_value:
+            raise ValueError("A Canadian-dollar bank deposit must have a basis equal to face value")
+        return self
+
+
+class EstateT3Period(SpecModel):
+    """Separate Ontario-resident estate return for retained domestic interest and eligible capital gains."""
+
+    year_end: date
+    status: Literal["graduated_rate_estate", "ordinary_testamentary"]
+    retained_interest: CashAmount
+    final_distribution: bool = False
+    net_capital_gain: CashAmount = Decimal(0)
+
+    @model_validator(mode="after")
+    def check_status(self):
+        if self.status == "ordinary_testamentary":
+            if (self.year_end.month, self.year_end.day) != (12, 31):
+                raise ValueError("An ordinary Ontario testamentary trust requires a calendar year-end")
+            if self.net_capital_gain:
+                raise ValueError("Ordinary trust capital gains require a separate minimum tax calculation")
+        return self
+
+
+class PendingEstateT3(SpecModel):
+    death_on: date
+    estate: str
+    period: EstateT3Period
 
 
 class OntarioTaxIndexation(SpecModel):
@@ -268,7 +361,47 @@ class OpeningOntarioActivity(SpecModel):
         return self
 
 
+class DeathYearRRIFElection(SpecModel):
+    """A joint T1032 election for ordinary RRIF receipts in the specified year of death."""
+
+    donor: Literal["deceased", "survivor"]
+    fraction: Annotated[Decimal, Field(gt=0, le=Decimal(".5"))]
+    married_months: Annotated[int, Field(ge=1, le=12)]
+    survivor_annual_eligible: CashAmount | None = None
+    survivor_annual_withheld: CashAmount | None = None
+
+    @model_validator(mode="after")
+    def check_slips(self):
+        if (self.survivor_annual_eligible is not None) != (self.donor == "survivor") or (
+            (self.survivor_annual_withheld is not None) != (self.donor == "survivor")
+        ):
+            raise ValueError("A surviving donor must supply both full-year RRIF slip totals")
+        return self
+
+
+class BookedPensionSplit(SpecModel):
+    income: Decimal
+    withholding: Decimal
+
+
+class SpousalRRSPActivity(SpecModel):
+    """Contributor's unconsumed premiums at January 1 plus payments made this year, by cash year."""
+    premiums: dict[Year, CashAmount] = Field(default_factory=dict)
+    rrsp_withdrawals: CashAmount = Decimal(0)
+    rrif_excess: CashAmount = Decimal(0)
+
+
 class OntarioRetirementTax(SpecModel):
+    opening_spousal_rrsp: SpousalRRSPActivity | None = spec_field(
+        None, description="T2205 premium pool and spouse's year-to-date withdrawals before opening."
+    )
+    eligible_rrif_withholding: dict[Year, CashAmount] = spec_field(
+        default_factory=dict, description="T1032 line 35 withholding from eligible RRIF income for mixed T2205 slips."
+    )
+    spouse_credit_years: list[Year] = spec_field(
+        default_factory=list, description="Claim ordinary federal and Ontario amounts for a supported spouse in these years."
+    )
+
     province: Literal["ON"]
     owner: Identifier | None = spec_field(None, description="Taxpayer id. Required with more than one person.")
     settlement_dates: dict[Year, date] = spec_field(
@@ -304,8 +437,33 @@ class OntarioRetirementTax(SpecModel):
     rrif_split_fraction: Annotated[Decimal, Field(ge=0, le=Decimal(".5"))] = spec_field(
         Decimal(0), description="Joint pension split election for eligible ordinary RRIF payments, between living spouses."
     )
+    final_loss_prior_deductions: CashAmount | None = spec_field(
+        None, description="Elect CRA Method B for the entire current-year net capital loss on the final return. "
+        "Supply lifetime capital gains deductions. Assumes no prior unapplied losses or carrybacks."
+    )
+    death_year_rrif_elections: dict[Year, DeathYearRRIFElection] = spec_field(
+        default_factory=dict, description="Joint elections on the deceased taxpayer's policy, assuming both partners "
+        "meet T1032 residence and relationship requirements. Confirm survivor slip totals when the survivor transfers."
+    )
+    survivor_rrif_slips: dict[Year, tuple[CashAmount, CashAmount]] = spec_field(
+        default_factory=dict, description="Surviving donor's pending year-end RRIF gross and withholding check."
+    )
+    booked_pension_splits: dict[Year, BookedPensionSplit] = spec_field(
+        default_factory=dict, description="Signed income and withholding allocated at a death before the snapshot."
+    )
     spouse_rollover_at_death: bool = spec_field(
         False, description="Assume eligible property rolls to the surviving spouse and qualifying registered designations are in place."
+    )
+    optional_t1_assessments: list[OptionalT1Assessment] = spec_field(default_factory=list, description="Externally assessed optional returns for separately identified eligible income.")
+    estate_certificate: EstateCertificate | None = spec_field(None, description="Explicit Ontario probate application and estate value.")
+    death_properties: dict[Identifier, DeathProperty] = spec_field(
+        default_factory=dict, description="Appraisals, ownership, adjusted basis and elected treatment by native holding ID."
+    )
+    estate_t3_periods: list[EstateT3Period] = spec_field(
+        default_factory=list, description="Post-death Ontario estate returns in order, beginning at death. The payer settles estate tax on declared retained income."
+    )
+    pending_estate_t3: list[PendingEstateT3] = spec_field(
+        default_factory=list, description="Future unassessed estate periods administered by this payer at opening."
     )
     inherited_tax_balances: list[OpeningEstateTaxBalance] = spec_field(
         default_factory=list, description="Outstanding final or prior returns the owner pays for an inherited estate."
@@ -349,6 +507,9 @@ class Meta(SpecModel):
 
     CORE_CLASS = "LifeModel"
 
+    opening_medical_price_factor: float = spec_field(
+        1, gt=0, description="Medical price level at opening relative to the original cost assumptions."
+    )
     name: str = spec_field(description="Short name of the household.", min_length=1)
     description: str | None = spec_field(None, description="Free-text description.")
     as_of: str | None = spec_field(
@@ -1974,7 +2135,13 @@ class CanadianRegisteredBalance(SpecModel):
     growth_pct: GrowthPct = spec_field("economy", description="Annual return.", unit="percent")
 
 
-class RRSP(CanadianRegisteredBalance):
+class CanadianDeferredBalance(CanadianRegisteredBalance):
+    spousal_contributor: Identifier | None = spec_field(
+        None, description="Contributor spouse's person id for a designated spousal plan."
+    )
+
+
+class RRSP(CanadianDeferredBalance):
     kind: Literal["rrsp"]
     owner_birth: date = spec_field(description="Full birth date for Canadian maturity rules.")
     convert_at_maturity: bool = spec_field(description="Elect direct RRSP-to-RRIF transfer at maturity.")
@@ -1986,7 +2153,7 @@ class OpeningRRIFYear(SpecModel):
     total_withdrawals: CashAmount
 
 
-class RRIF(CanadianRegisteredBalance):
+class RRIF(CanadianDeferredBalance):
     opening_year: OpeningRRIFYear | None = spec_field(
         None, description="This year's calculated minimum and withdrawals already posted before opening."
     )
@@ -2720,10 +2887,104 @@ Housing = Annotated[Home | Rental, Field(discriminator="kind")]
 # --- Insurance -----------------------------------------------------------------------------------
 
 
+class InsuranceClaimRecord(SpecModel):
+    """A previously filed claim, including the settlement recognized before opening."""
+
+    claim_id: str
+    amount: NonNegativeMoney
+    description: str
+    claim_date: Year
+    deductible: NonNegativeMoney
+    status: Literal["pending", "approved", "denied", "settled"]
+    payout_amount: NonNegativeMoney = 0
+    settlement_date: Year | None = None
+
+
+class PolicyOpening(SpecModel):
+    """Policy facts at the opening month, including benefits already in payment."""
+
+    issue_year: Year
+    premium_annual: NonNegativeMoney = spec_field(description="Current annual renewal premium.", unit="USD/year")
+    active: bool = True
+    premium_review_year: Year | None = None
+    last_premium_paid: tuple[Year, NonNegativeMoney] | None = None
+    claims_this_year: int = Field(0, ge=0)
+    claims: list[InsuranceClaimRecord] = Field(default_factory=list)
+    premiums_paid: NonNegativeMoney = 0
+    disability_benefits_paid: NonNegativeMoney = 0
+    disability_benefit: tuple[YearMonth, NonNegativeMoney] | None = spec_field(
+        None, description="First payable month and monthly disability benefit."
+    )
+    marketplace_months: dict[
+        Annotated[int, Field(ge=1, le=12)], tuple[NonNegativeMoney, NonNegativeMoney, NonNegativeMoney]
+    ] = spec_field(
+        default_factory=dict,
+        description="Covered calendar months with enrollment premium, benchmark premium and advance credit.",
+    )
+    estimated_advance: tuple[Year, NonNegativeMoney] | None = None
+
+
+class CareOpening(SpecModel):
+    """Long-term care episode, lifetime elimination period and costs awaiting reimbursement."""
+
+    months_remaining: int = Field(0, ge=0)
+    setting: str | None = None
+    episode_starts: list[tuple[Year, Annotated[int, Field(ge=1, le=12)]]] = Field(default_factory=list)
+    months_total: int = Field(0, ge=0)
+    pending_costs: list[tuple[Annotated[int, Field(ge=1)], NonNegativeMoney]] = Field(default_factory=list)
+    gross_charged: NonNegativeMoney = 0
+    net_cost_ytd: NonNegativeMoney = 0
+    medicaid_paid_ytd: NonNegativeMoney = 0
+    prior_month_income: float = 0
+    prior_month_spouse_income: float = 0
+    random_state: tuple[int, tuple[int, ...], float | None] | None = None
+
+
+    @model_validator(mode="after")
+    def _pending_care_months(self) -> "CareOpening":
+        numbers = [number for number, cost in self.pending_costs]
+        if numbers != sorted(set(numbers)) or any(number > self.months_total for number in numbers):
+            raise ValueError("Pending costs must identify distinct incurred care months in order")
+        return self
+
+
+class OpeningTaxPayments(SpecModel):
+    """US tax already withheld or paid in installments during the opening calendar year."""
+
+    federal_withheld: NonNegativeMoney = 0
+    social_security_withheld: NonNegativeMoney = 0
+    medicare_withheld: NonNegativeMoney = 0
+    additional_medicare_withheld: NonNegativeMoney = 0
+    state_withheld: NonNegativeMoney = 0
+    federal_by_employer: dict[str, NonNegativeMoney] = Field(default_factory=dict)
+    state_by_employer: dict[str, NonNegativeMoney] = Field(default_factory=dict)
+    ss_by_employer: dict[str, NonNegativeMoney] = Field(default_factory=dict)
+    medicare_by_employer: dict[str, NonNegativeMoney] = Field(default_factory=dict)
+    estimated: list[tuple[Annotated[int, Field(ge=0, le=3)], NonNegativeMoney]] = Field(default_factory=list)
+
+
+class USIncomeOpening(SpecModel):
+    """Booked US return facts, including the income used for marketplace reconciliation."""
+
+    entries: list[OpeningIncomeEntry] = Field(default_factory=list)
+    penalties: dict[str, float] = Field(default_factory=dict)
+    amt_adjustments: dict[str, float] = Field(default_factory=dict)
+    dependent_care_benefits: NonNegativeMoney = 0
+    payments: OpeningTaxPayments | None = None
+    hsa_reimbursed_ytd: NonNegativeMoney = 0
+    agi_history: dict[Year, float] = Field(default_factory=dict)
+
+
 class LifeInsurance(SpecModel):
     """A term or whole life policy (``premium_schedule`` maps to ``PremiumIncreaseType``)."""
 
     CORE_CLASS = "LifeInsurance"
+
+    current_premium_monthly: NonNegativeMoney | None = spec_field(
+        None, description="Current premium after policy increases.", unit="USD/month"
+    )
+    premium_review_year: Year | None = None
+    missed_premiums: int = Field(0, ge=0)
 
     kind: Literal["life"]
     id: Identifier | None = _id_field("policy")
@@ -2825,6 +3086,8 @@ class GeneralInsurance(SpecModel):
 
     CORE_CLASS = "Insurance"
 
+    opening: PolicyOpening | None = spec_field(None, description="Existing claim and premium history.")
+
     kind: Literal["health", "disability", "umbrella", "ltc", "auto", "home", "renters", "flood", "earthquake"]
     id: Identifier | None = _id_field("policy")
     company: str = spec_field("Insurer", description="Insurer.", core="Insurance.company")
@@ -2918,6 +3181,17 @@ class GeneralInsurance(SpecModel):
     )
 
 
+    @model_validator(mode="after")
+    def _opening_claims(self) -> "GeneralInsurance":
+        opening = self.opening
+        if opening is not None:
+            if opening.disability_benefit is not None and self.kind != "disability":
+                raise ValueError("An opening disability benefit requires a disability policy")
+            if (opening.marketplace_months or opening.estimated_advance) and self.marketplace is None:
+                raise ValueError("Opening marketplace amounts require marketplace coverage")
+        return self
+
+
 Insurance = Annotated[LifeInsurance | GeneralInsurance, Field(discriminator="kind")]
 
 
@@ -3000,6 +3274,12 @@ class SocialSecurity(SpecModel):
 class Healthcare(SpecModel):
     """Opt-in healthcare cost agents."""
 
+    opening_medical_gross_ytd: NonNegativeMoney = 0
+    opening_medical_oop_ytd: NonNegativeMoney = 0
+    opening_medical_cost_ytd: NonNegativeMoney = 0
+    opening_medicare_cost_ytd: NonNegativeMoney = 0
+    opening_care: CareOpening | None = None
+
     medical_costs: bool = spec_field(False, description="Age-banded out-of-pocket medical costs.", core="MedicalCosts")
     medical_costs_annual: NonNegativeMoney | None = spec_field(
         None,
@@ -3028,6 +3308,15 @@ class Healthcare(SpecModel):
 
     @model_validator(mode="after")
     def _medicaid_needs_care(self) -> "Healthcare":
+        if self.opening_care is not None and not self.long_term_care:
+            raise ValueError("Opening care facts require long_term_care")
+        if self.opening_medical_gross_ytd or self.opening_medical_oop_ytd or self.opening_medical_cost_ytd:
+            if not self.medical_costs and self.medical_costs_annual is None:
+                raise ValueError("Opening medical costs require a medical cost assumption")
+            if self.opening_medical_oop_ytd > self.opening_medical_gross_ytd + 0.01:
+                raise ValueError("Opening medical cost sharing exceeds covered costs")
+        if self.opening_medicare_cost_ytd and not self.medicare:
+            raise ValueError("Opening Medicare costs require medicare coverage")
         if self.medicaid and not self.long_term_care:
             raise ValueError("medicaid needs long_term_care: true (Medicaid here pays long-term care)")
         return self
@@ -3634,6 +3923,9 @@ class Person(SpecModel):
     estate_beneficiary: Identifier | None = spec_field(
         None, description="Recipient of the residual estate and payer of its outstanding obligations."
     )
+    opening_us_income: USIncomeOpening | None = spec_field(
+        None, description="Income and payments booked before opening under US tax rules."
+    )
     opening_assessed_tax: NonNegativeMoney = spec_field(
         0.0, description="Opening U.S. return balance due at the April settlement.", unit="USD"
     )
@@ -3771,6 +4063,7 @@ class CorporationSpec(SpecModel):
     id: Identifier = spec_field(description="Unique corporation id.")
     name: str = spec_field(description="Name of the corporation.", min_length=1)
     shareholder: Identifier = spec_field(description="Person who wholly owns the corporation.")
+    shareholder_basis: CashAmount | None = spec_field(None, description="CAD adjusted cost base of the shareholder’s equity.")
     cash: CashAmount = spec_field(description="Opening corporate CAD cash.", unit="CAD")
     fiscal_year_end_month: int = spec_field(
         12,

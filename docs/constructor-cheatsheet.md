@@ -44,7 +44,7 @@ Each spec entry, the core class the builder constructs, the fields you must give
 
 | Spec model | Builds | Required fields | Defaults when omitted |
 |---|---|---|---|
-| Meta | `LifeModel` | `name`, `start_year` | — |
+| Meta | `LifeModel` | `name`, `start_year` | `opening_medical_price_factor=1` |
 | Economy | `config.economy` | — | — |
 | StochasticEconomy | `config.economy.stochastic` | — | — |
 | Person | `Person` | `id`, `name`, `age`, `retirement_age` | `gender='other'`, `mortality='immortal'`, `opening_assessed_tax=0.0`, `opening_tax_refund=0.0`, `unpaid_bills_debt=0.0` |
@@ -87,7 +87,7 @@ Each spec entry, the core class the builder constructs, the fields you must give
 | MortgageRenewalState | `MortgageRenewalState` | `original_amount`, `rate_pct`, `payment_monthly`, `term_months`, `payments_made` | `grandfathered_cap=0.0` |
 | HomeExpenses | `HomeExpenses` | — | `property_tax_pct=0.0`, `insurance_pct=0.0`, `property_tax_growth_pct='economy'`, `insurance_growth_pct='economy'`, `maintenance_annual=0.0`, `maintenance_growth_pct=0.0`, `improvement_annual=0.0`, `improvement_growth_pct=0.0`, `hoa_monthly=0.0`, `hoa_growth_pct=0.0` |
 | Rental (`kind: rental`) | `Apartment` | `rent_monthly` | `name='Apartment'`, `rent_growth_pct=5.0` |
-| LifeInsurance (`kind: life`) | `LifeInsurance` | `policy`, `death_benefit`, `premium_monthly` | `premium_schedule='level'`, `group=False` |
+| LifeInsurance (`kind: life`) | `LifeInsurance` | `policy`, `death_benefit`, `premium_monthly` | `missed_premiums=0`, `premium_schedule='level'`, `group=False` |
 | GeneralInsurance (`kind: health`) | `Insurance` | `premium_annual`, `coverage_amount` | `company='Insurer'`, `deductible=0.0`, `elimination_months=3`, `benefits_taxable=False`, `benefit_growth_pct=0.0`, `waive_premium_in_claim=True` |
 | Marketplace | `MarketplaceCoverage` | `slcsp_monthly` | — |
 | CanadianPensionSpec (`kind: cpp`) | `CanadianPension` | `starts`, `monthly_amount` | `pay_day=31`, `annual_index_pct=Decimal('0')`, `monthly_withholding=Decimal('0')` |

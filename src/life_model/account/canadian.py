@@ -124,6 +124,7 @@ def withdraw_registered(
             D(str(taxable_income_target)),
             is_noneligible_dividend=False,
             max_gross=amount,
+            registered_account=account,
         )
         amount = min(amount, gross_needed)
     _check_registered_cash(account, on, amount)
@@ -223,6 +224,10 @@ def transfer_rrsp_to_rrif(rrsp, rrif, on: date, amount: Decimal | None, *, cap_t
     _check_registered_cash(rrsp, on, amount)
     if not amount:
         return
+    if rrsp.spousal_contributor is not None:
+        if rrif.spousal_contributor not in (None, rrsp.spousal_contributor):
+            raise ValueError("A spousal transfer requires a compatible contributor")
+        rrif.spousal_contributor = rrsp.spousal_contributor
     FinancialAccount.withdraw(rrsp, float(amount))
     rrif.deposit(float(amount))
     cause = f"Direct RRSP-to-RRIF transfer on {on.isoformat()}"
@@ -264,6 +269,7 @@ class RRSPContributionRoom(LifeModelAgent):
         super().__init__(owner.model)
         self.owner = owner
         self.available = available
+        owner.rrsp_room = self
         self.annual_additions = additions
         self.deduction_limits = limits
         self.annual_dollar_limits = dollar_limits
@@ -376,6 +382,7 @@ class CanadianRetirementAccount(TaxAdvantagedAccount):
         opening_rrif_year: tuple[Decimal, Decimal, Decimal] | None = None,
         minimum_age_birth: date | None = None,
         room: RRSPContributionRoom | None = None,
+        spousal_contributor=None,
     ):
         if balance < 0:
             raise ValueError("Registered account balance cannot be negative")
@@ -396,6 +403,7 @@ class CanadianRetirementAccount(TaxAdvantagedAccount):
             raise ValueError("RRSP contribution room must belong to the RRSP owner")
         super().__init__(owner, balance, growth_pct)
         self.room = room
+        self.spousal_contributor = spousal_contributor
         self.rrif_since = established_rrif_year
         self.owner_birth = owner_birth
         self.minimum_age_birth = minimum_age_birth or owner_birth
@@ -456,43 +464,51 @@ class CanadianRetirementAccount(TaxAdvantagedAccount):
         """Transfer cash and record its elected deduction in the Ontario return."""
         if (amount is None) == (room_fraction is None):
             raise ValueError("Supply either an explicit RRSP contribution amount or room_fraction")
-        if bank.owner is not self.owner or bank not in self.owner.usable_bank_accounts or bank.reserve:
-            raise ValueError("RRSP contributions require the owner's available bank cash")
+        contributor = bank.owner
+        spousal = contributor is not self.owner
+        if spousal and (contributor is not self.spousal_contributor or contributor is not self.owner.spouse
+                        or self.owner not in self.model.ontario_taxpayers):
+            raise ValueError("Spousal contributions require the designated contributor and two Ontario spouses")
+        if bank not in contributor.usable_bank_accounts or bank.reserve:
+            raise ValueError("RRSP contributions require the contributor's available bank cash")
+        room = getattr(contributor, "rrsp_room", None) if spousal else self.room
         if (when.year, when.month) != (self.model.year, self.model.month):
             raise ValueError("Record the RRSP contribution in its cash month")
         if (
             self.kind != "RRSP"
-            or self.room is None
-            or self.room.owner is not self.owner
+            or room is None
+            or room.owner is not contributor
             or when.year > self.owner_birth.year + 71
         ):
             raise ValueError("The contribution needs an eligible RRSP with owner-level room")
-        policy = self.model.tax_policy_for(self.owner)
-        if policy is None or getattr(policy, "owner", None) is not self.owner:
+        policy = self.model.tax_policy_for(contributor)
+        if policy is None or getattr(policy, "owner", None) is not contributor:
             raise ValueError("RRSP deductions require the owner's Ontario return policy")
         if room_fraction is not None:
             from ..tax.rrsp import check_deduction_date
 
             check_deduction_date(when, deduction_year)
-            amount = self.room.planned_contribution(deduction_year, room_fraction, policy)
+            amount = room.planned_contribution(deduction_year, room_fraction, policy)
             if not amount:
                 return D(0)
         assert amount is not None
         if not amount.is_finite() or amount <= 0 or amount != cents(amount):
             raise ValueError("The contribution must be a positive whole-cent amount")
-        if amount > self.room.available:
+        if amount > room.available:
             raise ValueError("The RRSP contribution exceeds the owner's available contribution room")
         if not pool_cash and amount > D(str(bank.balance)):
             raise ValueError("Insufficient settled cash for the RRSP contribution")
-        deduction, revised_tax = policy.prepare_rrsp_deduction(when, deduction_year, amount, self.room)
+        deduction, revised_tax = policy.prepare_rrsp_deduction(when, deduction_year, amount, room)
         if pool_cash:
             from .bank import fund_from_owned_banks
 
             fund_from_owned_banks(bank, amount, on=when)
         with self.model.ledger.caused_by(f"RRSP contribution for {deduction_year} deduction"):
             bank.withdraw(float(amount))
-            super().contribute(float(amount), from_account=bank)
-        self.room.available -= amount
+            self._post_contribution(float(amount), from_account=bank)
+        if spousal:
+            policy.spousal_activity.contribute(when.year, amount)
+        room.available -= amount
         policy.record_rrsp_deduction(deduction_year, deduction, revised_tax)
         return amount
 
@@ -537,6 +553,11 @@ class CanadianRetirementAccount(TaxAdvantagedAccount):
     def distribute(self, amount: float, *, source: str = "registered withdrawal", penalize: bool = False) -> float:
         actual = FinancialAccount.withdraw(self, amount)
         if actual > 0:
+            contributor = self.spousal_contributor
+            if contributor is not None and contributor is self.owner.spouse and not contributor.is_deceased:
+                policy = self.model.tax_policy_for(contributor)
+                excess = max(D(0), cents(D(str(actual))) - self.remaining_minimum(self.model.year))
+                policy.spousal_activity.withdraw(self.model.year, self.kind, excess)
             self.withdrawals_this_year += D(str(actual))
             self.person.income.add(IncomeType.PRETAX_DISTRIBUTION, actual, source=f"{self.kind} {source}")
         return actual
