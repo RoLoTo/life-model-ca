@@ -185,6 +185,7 @@ class OpeningEstateTaxBalance(OpeningOntarioTaxBalance):
     t3_assessment: T3Assessment | None = None
     tax_year: Year
     estate: str
+    estate_id: Identifier | None = spec_field(None, description="Stable ID of the deceased taxpayer.")
 
 
 class DeathProperty(SpecModel):
@@ -231,6 +232,7 @@ class EstateT3Period(SpecModel):
 class PendingEstateT3(SpecModel):
     death_on: date
     estate: str
+    estate_id: Identifier | None = spec_field(None, description="Stable ID of the deceased taxpayer.")
     period: EstateT3Period
 
 

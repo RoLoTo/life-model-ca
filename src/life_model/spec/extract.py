@@ -279,6 +279,8 @@ class _Extractor:
                     if balance:
                         inherited.append(s.OpeningEstateTaxBalance(
                             estate=getattr(entry, "estate", None) or source.owner.name,
+                            estate_id=getattr(entry, "estate_id", None)
+                            or (source.owner.spec_id if source is not policy else None),
                             tax_year=entry.tax_year, balance=balance, settles_on=entry.settlement,
                             return_type=getattr(entry, "return_type", "T1"),
                             t3_assessment=getattr(entry, "t3_assessment", None),
@@ -302,9 +304,9 @@ class _Extractor:
                     },
                     "inherited_tax_balances": inherited,
                     "pending_estate_t3": [
-                        s.PendingEstateT3(estate=estate, period=period, death_on=death) for source in self.model.ontario_taxpayers.values()
+                        pending for source in self.model.ontario_taxpayers.values()
                         if source is policy or source.estate_payer is policy.owner
-                        for estate, death, period in source.pending_estate_t3
+                        for pending in source.pending_estate_t3
                     ],
                     "opening_fx_realized": pool.realized.get(self.start, Decimal(0)) if pool else Decimal(0),
                     "opening_balances": outstanding,

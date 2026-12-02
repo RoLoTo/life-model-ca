@@ -214,6 +214,7 @@ Separate Ontario-resident estate return for retained domestic interest and eligi
 |---|---|---|---|---|---|
 | `death_on` | date |  | **required** |  |  |
 | `estate` | string |  | **required** |  |  |
+| `estate_id` | string (optional) |  | — |  | Stable ID of the deceased taxpayer. |
 | `period` | [EstateT3Period](#estatet3period) |  | **required** |  |  |
 
 ## OpeningEstateTaxBalance
@@ -228,6 +229,7 @@ Separate Ontario-resident estate return for retained domestic interest and eligi
 | `t3_assessment` | [T3Assessment](#t3assessment) (optional) |  | — |  |  |
 | `tax_year` | integer |  | **required** |  |  |
 | `estate` | string |  | **required** |  |  |
+| `estate_id` | string (optional) |  | — |  | Stable ID of the deceased taxpayer. |
 
 ## T3Assessment
 

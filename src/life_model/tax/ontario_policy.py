@@ -151,6 +151,7 @@ class OntarioOpeningTax:
     t3_assessment: dict | None = None
     optional_assessment: dict | None = None
     filing_deadline: date | None = None
+    estate_id: str | None = None
 
     def to_record(self) -> dict:
         return {
@@ -160,6 +161,7 @@ class OntarioOpeningTax:
             **({"optional_assessment": self.optional_assessment} if self.optional_assessment else {}),
             **({"return_type": self.return_type} if self.return_type != "T1" else {}),
             **({"estate": self.estate} if self.estate is not None else {}),
+            **({"estate_id": self.estate_id} if self.estate_id is not None else {}),
             "settlement": self.settlement.isoformat(),
             "balance": str(money(self.balance)),
             "amount_settled": str(money(self.amount_settled)),
@@ -267,7 +269,7 @@ class OntarioRetirementPolicy:
             OntarioOpeningTax(entry.tax_year, entry.settles_on, entry.balance, estate=entry.estate, return_type=entry.return_type,
                               t3_assessment=entry.t3_assessment.model_dump(mode="json") if entry.t3_assessment else None,
                               optional_assessment=entry.optional_assessment.model_dump(mode="json") if entry.optional_assessment else None,
-                              filing_deadline=entry.filing_deadline)
+                              filing_deadline=entry.filing_deadline, estate_id=entry.estate_id)
             for entry in inherited_tax_balances
         ]
         self.opening_amt_carryforwards: dict[int, Decimal] = {}
@@ -378,7 +380,7 @@ class OntarioRetirementPolicy:
         for pending in pending_estate_t3:
             if pending.period.year_end < opening:
                 raise ValueError("A pending estate T3 must end on or after the model opening")
-            schedule_t3(self, pending.estate, pending.death_on, pending.period)
+            schedule_t3(self, pending)
         for entry in self.opening_balances.values():
             when = entry.settlement
             if when.year <= model.end_year:
@@ -981,6 +983,7 @@ class OntarioRetirementPolicy:
         from ..account.brokerage import BrokerageAccount
         from ..account.canadian import CanadianRetirementAccount, CanadianTFSA
         from ..account.cash_reserve import CashReserve
+        from ..spec.schema import PendingEstateT3
         owner = self.owner
         model = owner.model
         year, month = model.year, model.month
@@ -1045,7 +1048,7 @@ class OntarioRetirementPolicy:
             from .ontario_estate import accrue_estate_administration_tax
             accrue_estate_administration_tax(self, on, self.estate_certificate)
         for period in self.estate_t3_periods:
-            schedule_t3(self, owner.name, on, period)
+            schedule_t3(self, PendingEstateT3(death_on=on, estate=owner.name, estate_id=owner.spec_id, period=period))
         self.death_period = year, month
         for policy in model.ontario_taxpayers.values():
             if policy.estate_payer is owner:

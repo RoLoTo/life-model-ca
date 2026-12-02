@@ -1,3 +1,4 @@
+from copy import deepcopy
 from datetime import date
 from decimal import Decimal
 
@@ -94,6 +95,37 @@ def test_estate_appraisals_t3_and_replay(capture_month):
     assert reopened.household.people["spouse"].usable_bank_balance == pytest.approx(payer.usable_bank_balance)
     for result in model, reopened:
         assert_conservation(result, monthly=True)
+
+
+@pytest.mark.parametrize("capture_month", [1, 7])
+def test_replay_two_estates_with_same_name_and_fiscal_year_end(capture_month):
+    raw = married_ontario()
+    owner, _ = raw["people"]
+    owner.update(age=67, birth="1958-12", mortality="fixed_age", death_age=68)
+    second = deepcopy(owner)
+    second.update(id="second-estate", estate_beneficiary="spouse")
+    second["accounts"][0]["id"] = "second-estate-bank"
+    raw["people"].append(second)
+    first_tax = raw["meta"]["ontario_retirement_tax"][0]
+    period = dict(year_end="2027-06-30", status="graduated_rate_estate", retained_interest=2000)
+    first_tax["estate_t3_periods"] = [period]
+    raw["meta"]["ontario_retirement_tax"].append(
+        dict(first_tax, owner="second-estate", estate_t3_periods=[dict(period, retained_interest=3000)])
+    )
+
+    continuous = run_to(build(raw), 2027, capture_month)
+    opening = HouseholdSpec.model_validate_json(spec_from_model(continuous).model_dump_json())
+    resumed = build(opening)
+    for model in continuous, resumed:
+        run_to(model)
+        returns = {row["estate_id"]: row for row in model.result().estate_tax_returns}
+        assert set(returns) == {"owner", "second-estate"}
+        assert all(row["payer"] == "spouse" and Decimal(row["outstanding"]) == 0 for row in returns.values())
+        assert returns["owner"]["balance"] != returns["second-estate"]["balance"]
+        assert_conservation(model, monthly=True)
+    assert continuous.household.people["spouse"].usable_bank_balance == pytest.approx(
+        resumed.household.people["spouse"].usable_bank_balance, abs=0.005
+    )
 
 
 def test_ordinary_trust_uses_flat_rates_and_appraised_spouse_rollover_preserves_basis():

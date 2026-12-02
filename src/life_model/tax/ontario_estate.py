@@ -145,14 +145,19 @@ def validate_periods(periods, death):
         start = end + timedelta(days=1)
 
 
-def schedule_t3(policy, estate, death, period):
+def schedule_t3(policy, pending):
+    estate, death, period = pending.estate, pending.death_on, pending.period
     end = period.year_end
     if end < death or (period.status == "graduated_rate_estate" and end > anniversary(death, 3)):
         raise ValueError("The pending T3 fiscal year-end must fit the estate's dates and tax status")
-    if any(existing == estate and other.year_end == end for existing, _, other in policy.pending_estate_t3):
+    if any(
+        other.period.year_end == end
+        and other.estate_id == pending.estate_id
+        and (pending.estate_id is not None or other.estate == estate)
+        for other in policy.pending_estate_t3
+    ):
         raise ValueError("Duplicate estate T3 fiscal year-end")
-    key = (estate, death, period)
-    policy.pending_estate_t3.append(key)
+    policy.pending_estate_t3.append(pending)
     if end.year <= policy.owner.model.end_year:
         policy.schedule.add(
             LifeEvent(
@@ -160,9 +165,7 @@ def schedule_t3(policy, estate, death, period):
                 f"Assess T3 for {estate} to {end}",
                 assess_t3,
                 policy,
-                estate,
-                death,
-                period,
+                pending,
                 month=end.month,
                 day=end.day,
                 stage="post_step",
@@ -170,9 +173,10 @@ def schedule_t3(policy, estate, death, period):
         )
 
 
-def assess_t3(policy, estate, death, period):
+def assess_t3(policy, pending):
     from .ontario_policy import OntarioOpeningTax
 
+    estate, period = pending.estate, pending.period
     end = period.year_end
     rates = policy.income_tax_rates(end.year)
     taxable = period.retained_interest + money(period.net_capital_gain / 2)
@@ -192,8 +196,10 @@ def assess_t3(policy, estate, death, period):
         "federal": str(money(federal)),
         "ontario": str(money(provincial)),
     }
-    record = OntarioOpeningTax(end.year, due, balance, estate=estate, return_type="T3", t3_assessment=details)
-    policy.pending_estate_t3.remove((estate, death, period))
+    record = OntarioOpeningTax(
+        end.year, due, balance, estate=estate, estate_id=pending.estate_id, return_type="T3", t3_assessment=details,
+    )
+    policy.pending_estate_t3.remove(pending)
     policy.inherited_tax_balances.append(record)
     policy._post_balance_change(Decimal(0), balance, f"Estate T3 accrued for {estate} to {end}")
     if due.year <= policy.owner.model.end_year:
@@ -215,7 +221,10 @@ def accrue_estate_administration_tax(policy, death, certificate):
     amount = (max(0, certificate.probate_value - 50_000) / Decimal(1000)).to_integral_value(rounding=ROUND_CEILING) * 15
     when = certificate.application_date
     estate = policy.owner.name
-    record = OntarioOpeningTax(death.year, when, amount, estate=estate, return_type="Ontario estate administration tax")
+    record = OntarioOpeningTax(
+        death.year, when, amount, estate=estate, estate_id=policy.owner.spec_id,
+        return_type="Ontario estate administration tax",
+    )
     policy.inherited_tax_balances.append(record)
     policy._post_balance_change(
         Decimal(0),
@@ -274,6 +283,7 @@ def accrue_optional_returns(policy, death, final_due):
             when,
             facts.balance,
             estate=estate,
+            estate_id=policy.owner.spec_id,
             return_type=facts.return_type,
             optional_assessment=facts.model_dump(mode="json"),
             filing_deadline=next_weekday(filing_deadline),
