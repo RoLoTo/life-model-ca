@@ -175,6 +175,62 @@ def test_ending_targets_reject_unknown_sources_and_debts():
         )
 
 
+def test_mortgage_allowance_accepts_debt_free_home_and_caps_active_mortgage():
+    from life_model.canada.retirement import EndingTargets
+
+    debt_free = household()
+    debt_free["people"][0]["housing"] = [
+        {
+            "kind": "home",
+            "id": "home-1",
+            "name": "Home",
+            "purchase_price": 300000,
+            "current_value": 400000,
+            "purchase_year": 2018,
+            "value_growth_pct": 0,
+            "pmi": False,
+            "expenses": {},
+        }
+    ]
+    base = search_spending(debt_free, person="owner", from_year=2027, upper_bound=100000)
+    with_allowance = search_spending(
+        debt_free, person="owner", from_year=2027, upper_bound=100000, ending=EndingTargets(debts={"home-1": D(50000)})
+    )
+    assert with_allowance.feasible is not None
+    assert with_allowance.feasible.annual_spending == base.feasible.annual_spending
+    assert with_allowance.feasible.ending_debts == {}
+    assert with_allowance.feasible.ending_liabilities == 0
+
+    mortgaged = household()
+    mortgaged["people"][0]["housing"] = [
+        {
+            "kind": "home",
+            "id": "home-1",
+            "name": "Home",
+            "purchase_price": 300000,
+            "current_value": 400000,
+            "purchase_year": 2018,
+            "value_growth_pct": 0,
+            "pmi": False,
+            "expenses": {},
+            "mortgage": {
+                "balance": 40000,
+                "rate_pct": 0,
+                "term_months": 120,
+                "payment_monthly": 500,
+            },
+        }
+    ]
+    repaid = search_spending(mortgaged, person="owner", from_year=2027, upper_bound=100000)
+    allowed = search_spending(
+        mortgaged, person="owner", from_year=2027, upper_bound=100000, ending=EndingTargets(debts={"home-1": D(50000)})
+    )
+    assert allowed.feasible is not None
+    assert allowed.feasible.ending_debts["home-1"] > 0
+    assert allowed.feasible.ending_liabilities == 0
+    assert allowed.feasible.annual_spending > repaid.feasible.annual_spending + 10000
+
+
 def test_discounted_targets_protect_the_present_value_until_the_final_year():
     from life_model.api import build
     from life_model.canada.retirement import EndingTargets, fund_final_reserve

@@ -319,8 +319,12 @@ def _evaluate(spec, person, from_year, spending, index_pct, cash_reserve, seed, 
             ))
     debts = personal_debts(model, owner)
     known = set(debts)
-    known.update(_debt_id(home.mortgage) for home in model.household.items.values()
-                 if isinstance(home, Home) and home.mortgage is not None)
+    for home in model.household.items.values():
+        if isinstance(home, Home):
+            if home.spec_id:
+                known.add(home.spec_id)
+            if home.mortgage is not None:
+                known.add(_debt_id(home.mortgage))
     unknown = set(ending.debts) - known
     if unknown:
         raise ValueError(f"Ending debt targets name no debt in the household: {sorted(unknown)}")
