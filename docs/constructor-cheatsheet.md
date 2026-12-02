@@ -47,7 +47,7 @@ Each spec entry, the core class the builder constructs, the fields you must give
 | Meta | `LifeModel` | `name`, `start_year` | — |
 | Economy | `config.economy` | — | — |
 | StochasticEconomy | `config.economy.stochastic` | — | — |
-| Person | `Person` | `id`, `name`, `age`, `retirement_age` | `gender='other'`, `mortality='immortal'`, `unpaid_bills_debt=0.0` |
+| Person | `Person` | `id`, `name`, `age`, `retirement_age` | `gender='other'`, `mortality='immortal'`, `opening_assessed_tax=0.0`, `opening_tax_refund=0.0`, `unpaid_bills_debt=0.0` |
 | EstimatedPayments | `EstimatedPayments` | — | — |
 | Spending | `Spending` | `amount_annual` | `growth_pct=0.0` |
 | Job | `Job + Salary` | `company`, `salary_annual` | `role='Employee'`, `raise_pct=0.0`, `bonus_pct=0.0`, `signon_bonus=0.0` |
