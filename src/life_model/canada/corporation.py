@@ -467,6 +467,24 @@ class Corporation(LifeModelAgent, CashFundingSource):
         projected_tax = self._projected_income_tax(year)
         return max(Decimal(0), self.cash + invested - self.cash_obligations() - projected_tax)
 
+    def forecast_dividend_capacity(
+        self,
+        on: date,
+        as_of: date,
+        debits: Decimal = Decimal(0),
+        *,
+        redeem_investments: bool = True,
+    ) -> Decimal:
+        """Deduct committed forecast debits and unaccrued tax from fiscal years before ``on``."""
+        earlier_tax = sum(
+            (self._projected_income_tax(year) for year in range(self.fiscal_year(as_of), self.fiscal_year(on))),
+            Decimal(0),
+        )
+        return max(
+            Decimal(0),
+            self.dividend_capacity(on, redeem_investments=redeem_investments) - debits - earlier_tax,
+        )
+
     @property
     def funding_owner(self):
         return self.shareholder

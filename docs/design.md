@@ -222,12 +222,15 @@ retain their own dates and settle through their payer's assessed tax account.
   replace it at an estimated cost at least one basis point below the liability's after-tax
   rate. The priced reserve is layered on top of the dated and bank cash requirements.
   Withdrawal quotes include expected returns, incremental tax, withholding and account
-  floors. RRIF minimums already due are quoted without an incremental cost. Ontario estimates
-  use scheduled income targets, include OAS recovery, and exclude dividend targets when the
-  payer has no available capital. The optimizer compares policy outcomes over the full horizon.
+  floors, and deduct scheduled corporate outflows within the window. RRIF minimums already
+  due are quoted without an incremental cost. Ontario estimates use scheduled income targets,
+  include OAS recovery, and exclude dividend targets when the payer has no available capital
+  after scheduled corporate outflows, cross-fiscal-year unaccrued tax and combined corporate
+  floors. The optimizer compares policy outcomes over the full horizon.
 - **Liquidity forecast inputs for dated cash:** Include scheduled gifts and contribution requests,
   CAD-funded option exercises, purchases of foreign currency, reserve funding and principal releases,
-  bridge repayments and the cash portion of mortgage maturity payoffs. Bank contribution plans
+  bridge repayments and the cash portion of mortgage maturity payoffs, preserving intra-day
+  schedule order across fixed and dynamic flows. Bank contribution plans
   assume their requests are fully funded. Fractional RRSP requests use booked deductions, stated
   room additions, and the annual dollar cap less pension adjustments where earnings are still
   unknown. Estimate fractional requests independently. Booked tax refunds offset later bills

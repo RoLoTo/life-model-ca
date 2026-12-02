@@ -862,7 +862,7 @@ class TaxUnit:
         spare = math.fsum(self._source_balance(member, source) for member in members) - floor
         return 0.0 if spare < 0.005 else spare
 
-    def funding_quotes(self, on, rates):
+    def funding_quotes(self, on, rates, debits=None):
         """Cash and price for each reachable tier of the current withdrawal order."""
         from ..canada.corporation import shortfall_dividend_sources
 
@@ -894,6 +894,9 @@ class TaxUnit:
                     position = account
                 else:
                     account_quotes = position.funding_quotes(on, rates)
+                debit = float(debits.get(position, 0)) if debits else 0.0
+                if debit > 0:
+                    account_quotes = tuple(replace(q, balance=max(0.0, q.balance - debit)) for q in account_quotes)
                 quotes.extend((owner, position, q) for q in account_quotes if q.source == source and q.balance > 0)
             house_cap = self._available_for(source)
             remaining = float("inf") if house_cap is None else house_cap - drawn.get(key, 0.0)

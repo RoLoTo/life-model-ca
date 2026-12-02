@@ -1230,6 +1230,280 @@ class TestLiquidityReview(unittest.TestCase):
         self.assertEqual(fired, ["rescheduled"])
         self.assertNotIn(event, schedule.life_events)
 
+    def test_same_day_outflow_and_inflow_preserve_schedule_order(self):
+        raw = self.raw()
+        raw["people"][0]["housing"] = []
+        raw["people"][0]["jobs"] = [{"id": "job", "company": "Co", "salary_annual": 0}]
+        self.add_monthly_bridge(raw, principal=10000, rate=0)
+        repay = {
+            "action": "repay_bridge",
+            "person": "alex",
+            "bridge": "bridge",
+            "same_day_order": -1,
+            "at": {"year": 2026, "month": 2, "day": 1},
+        }
+        severance = {
+            "action": "change_job",
+            "person": "alex",
+            "job": "job",
+            "stop": True,
+            "severance": 15000,
+            "same_day_order": 1,
+            "at": {"year": 2026, "month": 2, "day": 1},
+        }
+        raw["events"] = [repay, severance]
+        # Outflow before inflow on the same day must still reserve the full payoff.
+        self.assertAlmostEqual(self.first(raw)["liquidity_reserve"], 10000.0, places=2)
+
+        # Flipping same_day_order lets the inflow cover the same-day repayment.
+        repay["same_day_order"] = 1
+        severance["same_day_order"] = -1
+        self.assertEqual(self.first(raw)["liquidity_reserve"], 0.0)
+
+    def test_same_day_dynamic_severance_and_rrsp_preserve_schedule_order(self):
+        raw = self.raw()
+        raw["people"][0]["housing"] = []
+        raw["people"][0]["jobs"] = [{"id": "job", "company": "Co", "salary_annual": 0}]
+        self.rrsp(raw, amount=10000, month=2)
+        raw["events"][0]["same_day_order"] = 1
+        raw["events"].append(
+            {
+                "action": "change_job",
+                "person": "alex",
+                "job": "job",
+                "stop": True,
+                "severance": 10000,
+                "same_day_order": -1,
+                "at": {"year": 2026, "month": 2, "day": 1},
+            }
+        )
+        # Severance arrives before same-day RRSP contribution.
+        self.assertEqual(self.first(raw)["liquidity_reserve"], 0.0)
+
+        # Contribution before same-day severance still needs the cash upfront.
+        raw["events"][0]["same_day_order"] = -1
+        raw["events"][1]["same_day_order"] = 1
+        self.assertEqual(self.first(raw)["liquidity_reserve"], 10000.0)
+
+    def test_two_maturities_sharing_bridge_deduct_first_replacement_credit(self):
+        raw = self.raw(cash_floor=5000)
+        raw["people"][0]["accounts"][0]["balance"] = 300000
+        home_one = raw["people"][0]["housing"][0]
+        home_one["mortgage"].update(original_amount=100000, rate_pct=0, term_months=240)
+        home_one["mortgage"].pop("prepayment_privilege", None)
+        home_two = {
+            "kind": "home",
+            "id": "home-two",
+            "purchase_price": 200000,
+            "current_value": 200000,
+            "expenses": {},
+            "mortgage": {"original_amount": 100000, "rate_pct": 0, "term_months": 240},
+        }
+        raw["people"][0]["housing"].append(home_two)
+        self.add_monthly_bridge(raw, limit=120000, principal=0, rate=0)
+        raw["events"] = [
+            {
+                "action": "pay_mortgage_at_maturity",
+                "person": "alex",
+                "home": "home",
+                "replace_with": "bridge",
+                "replace_principal": 100000,
+                "replace_eligible_fraction": 0,
+                "interest_due": 0,
+                "cash_floor": 5000,
+                "at": {"year": 2026, "month": 2, "day": 1},
+            },
+            {
+                "action": "pay_mortgage_at_maturity",
+                "person": "alex",
+                "home": "home-two",
+                "bridge": "bridge",
+                "interest_due": 0,
+                "cash_floor": 5000,
+                "at": {"year": 2026, "month": 3, "day": 1},
+            },
+        ]
+        # First maturity consumes ~99,583.33 of the 120,000 bridge via replace_with, leaving ~20,416.67
+        # for the second maturity (~99,166.67 principal -> ~78,750 cash + 5,000 floor needed above payments).
+        details = self.first(raw)
+        self.assertGreater(details["liquidity_reserve"], 75000.0)
+
+    def test_replacement_pricing_respects_cross_fiscal_tax_debits_and_multi_corp_floor(self):
+        raw = ontario(
+            inputs(
+                order="after_tax_cost",
+                targets=[{"id": "bridge"}],
+                cash_floor=0,
+                liquidity={"lookahead_months": 4, "price_replacement_cash": True},
+            )
+        )
+        raw["meta"].update(start="2026-08", end_year=2027)
+        raw["meta"]["ontario_retirement_tax"]["settlement_dates"][2027] = "2028-04-30"
+        person = raw["people"][0]
+        person["housing"] = []
+        person["spending"] = {"amount_annual": 36000, "growth_pct": 0}
+        person["accounts"] = [{"kind": "bank", "id": "bank", "balance": 20000, "interest_pct": 0}]
+        self.add_monthly_bridge(raw, principal=15000, rate=12)
+        raw["withdrawal_order"] = [
+            "bank",
+            "brokerage",
+            "fixed_income",
+            "corporate_dividend",
+            "reserve",
+            "roth_basis",
+            "pretax",
+            "roth_earnings",
+        ]
+        raw["corporations"] = [
+            {
+                "id": "corp-a",
+                "name": "Corp A",
+                "shareholder": "alex",
+                "cash": 20000,
+                "fiscal_year_end_month": 9,
+                "active_tax_rate_pct": 20,
+                "shortfall_dividends_from": "2026-08-01",
+            },
+            {
+                "id": "corp-b",
+                "name": "Corp B",
+                "shareholder": "alex",
+                "cash": 20000,
+                "fiscal_year_end_month": 9,
+                "active_tax_rate_pct": 20,
+                "shortfall_dividends_from": "2026-08-01",
+            },
+        ]
+        raw["events"] = [
+            {
+                "action": "corporate_operating_cash",
+                "id": "rev-a",
+                "person": "alex",
+                "corporation": "corp-a",
+                "amount": 30000,
+                "at": {"year": 2026, "month": 8, "day": 15},
+            },
+            {
+                "action": "corporate_income_tax",
+                "id": "tax-a",
+                "person": "alex",
+                "corporation": "corp-a",
+                "rate_pct": 20,
+                "settles_on": "2026-11-30",
+                "at": {"year": 2026, "month": 9, "day": 30},
+            },
+            {
+                "action": "corporate_operating_cash",
+                "id": "exp-a",
+                "person": "alex",
+                "corporation": "corp-a",
+                "amount": -44000,
+                "at": {"year": 2026, "month": 10, "day": 1},
+            },
+            {
+                "action": "corporate_charitable_gift",
+                "id": "gift-b",
+                "person": "alex",
+                "corporation": "corp-b",
+                "charity": "Example",
+                "amount": 15000,
+                "at": {"year": 2026, "month": 10, "day": 1},
+            },
+        ]
+        built = build(raw)
+        # Step August: rev-a books 30,000 FY2026 profit -> 6,000 unaccrued FY2026 tax on corp-a.
+        # At Aug 31, corp-a has 50,000 cash, 6,000 unaccrued FY2026 tax, and 44,000 Oct outflow -> 0 capacity.
+        # Corp-b has 20,000 cash and 15,000 Oct gift -> 5,000 capacity.
+        built.model.step()
+        corp_a = built.items["corp-a"]
+        self.assertEqual(corp_a.forecast_dividend_capacity(date(2026, 10, 15), date(2026, 8, 31)), Decimal("44000.00"))
+        self.assertEqual(
+            corp_a.forecast_dividend_capacity(date(2026, 10, 15), date(2026, 8, 31), Decimal("44000")),
+            Decimal("0.00"),
+        )
+        # Ordinary bills for Sept-Dec = 12,000; only 5,000 corporate replacement cash remains after debits,
+        # so at least 7,000 bank cash must be protected (prepayment <= 10,000 out of 17,000 post-Aug cash).
+        aug = allocations(built)[0]
+        self.assertLessEqual(aug.details["targets"][0]["amount"], 10000.01)
+
+        # Adding a 5,000 combined corporate withdrawal floor exhausts the remaining corp-b capacity,
+        # forcing the full 12,000 ordinary bills to be protected in bank cash (prepayment <= 5,000).
+        built_floored = build(raw)
+        built_floored.people["alex"].withdrawal_floors["corporate_dividend"] = 5000.0
+        built_floored.model.step()
+        aug_floored = allocations(built_floored)[0]
+        self.assertLess(aug_floored.details["targets"][0]["amount"], aug.details["targets"][0]["amount"])
+        self.assertLessEqual(aug_floored.details["targets"][0]["amount"], 5000.01)
+
+    def test_replacement_pricing_with_explicit_order_computes_ontario_marginal_rate(self):
+        raw = ontario(
+            inputs(
+                order=["bridge"],
+                targets=[{"id": "bridge"}],
+                cash_floor=0,
+                liquidity={"lookahead_months": 3, "price_replacement_cash": True},
+            )
+        )
+        person = raw["people"][0]
+        person["housing"] = []
+        person["spending"] = {"amount_annual": 12000, "growth_pct": 0}
+        person["accounts"] = [
+            {"kind": "bank", "id": "bank", "balance": 20000, "interest_pct": 0},
+            {
+                "kind": "rrsp",
+                "id": "rrsp",
+                "balance": 50000,
+                "growth_pct": 4,
+                "owner_birth": "1986-01-01",
+                "convert_at_maturity": True,
+            },
+        ]
+        raw["corporations"] = [
+            {
+                "id": "corp",
+                "name": "Example",
+                "shareholder": "alex",
+                "cash": 50000,
+                "fiscal_year_end_month": 12,
+                "active_tax_rate_pct": 12.2,
+            }
+        ]
+        raw["events"] = [
+            {
+                "action": "corporate_payroll",
+                "id": "pay-jan",
+                "person": "alex",
+                "corporation": "corp",
+                "gross": 15000,
+                "withholding": 4500,
+                "ei_insurable": False,
+                "remits_on": "2026-02-15",
+                "at": {"year": 2026, "month": 1, "day": 15},
+            }
+        ]
+        self.add_monthly_bridge(raw, principal=10000, rate=6)
+        built = build(raw)
+        built.model.step()
+        details = allocations(built)[0].details
+        self.assertGreater(details["marginal_rate"], 0.3)
+
+    def test_schedule_cache_invalidates_when_month_events_change(self):
+        raw = self.raw()
+        raw["people"][0]["housing"] = []
+        built = build(raw)
+        owner = built.people["alex"]
+        runner = built.model._cash_allocation_runner
+        built.model.step()
+        first = allocations(built)[0].details["liquidity_reserve"]
+        self.assertEqual(first, 0.0)
+        # Adding a new dated expense into an already-cached month must invalidate the schedule cache.
+        built.items["bank"].deposit(10000)
+        built.life_events.add(LifeEvent(2026, "Added bill", owner.spending.add_expense, 5000, month=3, day=1))
+        built.model.step()
+        second = allocations(built)[1].details["liquidity_reserve"]
+        self.assertEqual(second, 5000.0)
+        self.assertIn((owner, 2026, 3), runner.forecast_schedule)
+
 
 def test_owner_account_collection_includes_restricted_holdings():
     raw = ontario(inputs())

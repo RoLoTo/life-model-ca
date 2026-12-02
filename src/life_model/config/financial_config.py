@@ -4,6 +4,8 @@
 # https://github.com/sw23/life-model/blob/main/LICENSE
 
 import math
+import pickle
+from functools import cache
 from importlib.resources import files
 from typing import TYPE_CHECKING, Any
 
@@ -155,6 +157,14 @@ def _project_credit_params(data: dict, factor: float, round_to) -> None:
         ptc["poverty_line"] = {k: near(v, 10) for k, v in ptc["poverty_line"].items()}
 
 
+@cache
+def _packaged_defaults() -> bytes:
+    """Cache an immutable snapshot of the validated, bundled configuration."""
+    data_file = files("life_model.config") / "data" / "financial_defaults.yaml"
+    raw = yaml.safe_load(data_file.read_text(encoding="utf-8"))
+    return pickle.dumps(FinancialConfigModel(**raw), protocol=pickle.HIGHEST_PROTOCOL)
+
+
 class FinancialConfig:
     """Configuration for financial parameters, limits, and rates.
 
@@ -183,15 +193,13 @@ class FinancialConfig:
 
     def _load(self) -> None:
         """Load and validate the configuration file (packaged defaults when no file is given)."""
-        if self.config_file is None:
-            data_file = files("life_model.config") / "data" / "financial_defaults.yaml"
-            raw_config = yaml.safe_load(data_file.read_text(encoding="utf-8"))
-        else:
-            with open(self.config_file, "r") as f:
-                raw_config = yaml.safe_load(f)
-
         try:
-            self._model = FinancialConfigModel(**raw_config)
+            if self.config_file is None:
+                self._model = pickle.loads(_packaged_defaults())
+            else:
+                with open(self.config_file, "r") as f:
+                    raw_config = yaml.safe_load(f)
+                self._model = FinancialConfigModel(**raw_config)
         except ValidationError as e:
             source = self.config_file or "packaged defaults"
             raise ValueError(f"Invalid configuration in {source}: {e}")

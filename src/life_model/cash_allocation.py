@@ -243,6 +243,7 @@ class CashAllocationRunner(LifeModelAgent):
         self.monthly_bills: dict[Person, tuple[float, float, dict | None]] = {}
         self.forecast_cache_year = None
         self.forecast_cache = {}
+        self.forecast_schedule = {}
         self.pending: list[tuple[Person, CashAllocationPolicy, date, Event]] = []
         self.marginal_rates: dict[Person, tuple[int, float]] = {}
         schedule.month_end_callbacks.append(self.allocate)
@@ -316,7 +317,14 @@ class CashAllocationRunner(LifeModelAgent):
         if not fundable:
             return marginal
 
-        needs_marginal = ontario and policy.order == "after_tax_cost" and cache_year != when.year
+        needs_marginal = (
+            ontario
+            and (
+                policy.order == "after_tax_cost"
+                or (policy.liquidity is not None and policy.liquidity.price_replacement_cash)
+            )
+            and cache_year != when.year
+        )
         if draft is None and needs_marginal and policy.reserve_ontario_tax and tax.needs_allocation_draft():
             draft = tax.allocation_draft_return()
         if needs_marginal:
@@ -360,6 +368,7 @@ class CashAllocationRunner(LifeModelAgent):
                     debts,
                     holds_ontario_tax=policy.reserve_ontario_tax,
                     cache=self.forecast_cache,
+                    schedule_cache=self.forecast_schedule,
                 )
 
             forecast = make_forecast()

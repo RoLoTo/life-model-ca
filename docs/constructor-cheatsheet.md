@@ -100,7 +100,7 @@ Each spec entry, the core class the builder constructs, the fields you must give
 | LegacySavingsSweep | `CashAllocationPolicy` | `cash_floor`, `sweep_to` | `reserve_ontario_tax=False` |
 | CashAllocationPolicy | `CashAllocationPolicy` | — | `order='after_tax_cost'`, `cash_floor=0.0`, `buffer_months=0.0`, `reserve_ontario_tax=False`, `reserve_unpaid_tax=True`, `reserve_rrsp_fraction=Decimal('0')` |
 | RothConversion | `RothConversionPolicy` | — | — |
-| CorporationSpec | `Corporation` | `id`, `name`, `shareholder`, `cash` | `fiscal_year_end_month=12`, `investment_interest_ytd=Decimal('0')`, `nerdtoh=Decimal('0')`, `dividends_paid_ytd=Decimal('0')`, `calendar_dividends_paid_ytd=Decimal('0')`, `charitable_gifts_ytd=Decimal('0')`, `operating_profit_ytd=Decimal('0')` |
+| CorporationSpec | `Corporation` | `id`, `name`, `shareholder`, `cash` | `fiscal_year_end_month=12`, `investment_interest_ytd=Decimal('0')`, `nerdtoh=Decimal('0')`, `dividends_paid_ytd=Decimal('0')`, `calendar_dividends_paid_ytd=Decimal('0')`, `charitable_gifts_ytd=Decimal('0')`, `operating_profit_ytd=Decimal('0')`, `business_limit=Decimal('500000')`, `prior_year_passive_income=Decimal('0')` |
 | CorporateInterestAccountSpec | `CorporateInterestAccount` | `balance`, `annual_yield_pct` | — |
 
 ## Core constructors
