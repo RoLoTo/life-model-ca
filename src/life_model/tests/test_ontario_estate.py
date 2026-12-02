@@ -206,5 +206,7 @@ def test_rental_and_joint_cash_remain_owned_without_sale_or_double_taxation():
     final = model.ontario_taxpayers[model.household.people["owner"]].returns[2026]
     assert final.working_income["net_capital_gain"] == 133_000
     assert model.household.items["house"].cost_basis == 190_000
+    successor = model.household.people["spouse"]
+    assert model.ontario_taxpayers[successor].returns[2027].working_income["rental_net_income"] == 12000
     assert model.household.items["joint-bank"].owner is model.household.people["spouse"]
     assert_conservation(model, monthly=True)
