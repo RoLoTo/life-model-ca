@@ -172,7 +172,7 @@ class OntarioOpeningTax:
 class OntarioRetirementPolicy:
     ACTIVITY_BOOKS = (
         "employment", "statements", "exercises", "dispositions", "dividends",
-        "rentals", "rental_sales", "pensions", "donations",
+        "rentals", "rental_sales", "property_sales", "pensions", "donations",
     )
 
     @staticmethod
@@ -290,6 +290,7 @@ class OntarioRetirementPolicy:
         self.dividends: dict[tuple[int, str], Decimal] = {}
         self.rentals: dict[tuple[int, str], tuple[Decimal, Decimal, Decimal]] = {}
         self.rental_sales: dict[tuple[int, str], Decimal] = {}
+        self.property_sales: dict[tuple[int, str], Decimal] = {}
         self.pensions: dict[tuple[int, str], tuple[str, Decimal, Decimal]] = {}
         self.donations: dict[tuple[int, str], Decimal] = {}
         if freeze_2026 and freeze_after is not None:
@@ -463,6 +464,7 @@ class OntarioRetirementPolicy:
                 self.pensions,
                 self.rentals,
                 self.rental_sales,
+                self.property_sales,
                 self.donations,
             )
         ):
@@ -518,6 +520,10 @@ class OntarioRetirementPolicy:
     def record_rental_sale(self, when: date, event_id: str, gain: float) -> None:
         self.rental_sales[self.validate_event(when, event_id)] = money(Decimal(str(gain)))
 
+    def record_personal_use_property_sale(self, when: date, event_id: str, gain: float) -> None:
+        """Record a taxable Canadian personal-use property gain; losses are nil under ITA s. 40(2)(g)(iii)."""
+        self.property_sales[self.validate_event(when, event_id)] = money(max(_ZERO, Decimal(str(gain))))
+
     def record_pension(self, when: date, event_id: str, kind: str, gross: Decimal, withheld: Decimal) -> None:
         if kind not in ("cpp", "oas") or not 0 <= withheld <= gross:
             raise ValueError("Invalid CPP or OAS gross payment or withholding")
@@ -570,6 +576,7 @@ class OntarioRetirementPolicy:
         benefits = [item.ei_benefits for item in statements if item.ei_benefits is not None]
         gains = sum((sale.gain for sale in sales), D(0))
         gains += sum((gain for (y, _), gain in self.rental_sales.items() if y == year), D(0))
+        gains += sum((gain for (y, _), gain in self.property_sales.items() if y == year), D(0))
         gains += self.death_capital_gain.get(year, D(0))
         if year == self.owner.model.year:
             gains += self.brokerage_gains()

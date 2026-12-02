@@ -297,6 +297,7 @@ def _compile_one(builder: "_Builder", timing: EventTiming, event, year: int) -> 
                 event.canadian_principal_residence,
                 event.selling_cost_fixed,
                 event.canadian_rental_sale,
+                event.canadian_taxable_personal_use_sale,
             )
         ]
 
@@ -649,6 +650,7 @@ def _sell_home(
     canadian_principal_residence: bool = False,
     selling_cost_fixed: Decimal = Decimal(0),
     canadian_rental_sale: bool = False,
+    canadian_taxable_personal_use_sale: bool = False,
 ) -> None:
     if _never_bought(builder, home_id, "home sale"):
         return
@@ -659,6 +661,7 @@ def _sell_home(
         canadian_principal_residence=canadian_principal_residence,
         selling_cost_fixed=float(selling_cost_fixed),
         canadian_rental_sale=canadian_rental_sale,
+        canadian_taxable_personal_use_sale=canadian_taxable_personal_use_sale,
     )
 
 

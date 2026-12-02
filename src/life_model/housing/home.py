@@ -344,6 +344,7 @@ class Home(Asset):
         canadian_principal_residence: bool = False,
         selling_cost_fixed: float = 0.0,
         canadian_rental_sale: bool = False,
+        canadian_taxable_personal_use_sale: bool = False,
     ) -> float:
         """Sell the home: pay off the mortgage, realize equity to cash, and tax the gain.
 
@@ -364,11 +365,19 @@ class Home(Asset):
             raise ValueError("Fixed selling costs cannot be negative")
         tax_policy = self.model.tax_policy_for(self.person)
         sale_exclusion = getattr(tax_policy, "home_sale_exclusion", None)
+        canadian_flags = sum(
+            (canadian_principal_residence, canadian_rental_sale, canadian_taxable_personal_use_sale)
+        )
+        if canadian_flags > 1:
+            raise ValueError("Choose at most one Canadian home sale tax treatment")
         if canadian_rental_sale:
-            if self.ontario_rental is None or canadian_principal_residence or sale_exclusion is None:
+            if self.ontario_rental is None or sale_exclusion is None:
                 raise ValueError("A rental sale requires an active Ontario rental and taxable treatment")
         elif self.ontario_rental is not None:
             raise ValueError("Select taxable rental disposition to sell a converted Ontario rental")
+        elif canadian_taxable_personal_use_sale:
+            if sale_exclusion is None:
+                raise ValueError("A taxable Canadian personal-use home sale requires the Ontario return policy")
         elif sale_exclusion is None and canadian_principal_residence:
             raise ValueError("A Canadian principal residence designation requires the Ontario return policy")
 
@@ -389,12 +398,18 @@ class Home(Asset):
         if canadian_rental_sale:
             tax_policy.record_rental_sale(sale_date, f"rental-sale:{self.unique_id}", gain)
             exclusion = 0.0
+        elif canadian_taxable_personal_use_sale:
+            # ITA s. 40(2)(g)(iii): capital losses on personal-use property are deemed nil.
+            tax_policy.record_personal_use_property_sale(
+                sale_date, f"personal-use-sale:{self.unique_id}", max(0.0, gain)
+            )
+            exclusion = 0.0
         elif sale_exclusion is not None:
             exclusion = sale_exclusion(self.person, gain, canadian_principal_residence)
         else:
             exclusion = self.section_121_exclusion()
         taxable_gain = max(0.0, gain - exclusion)
-        if taxable_gain > 0 and not canadian_rental_sale:
+        if taxable_gain > 0 and not (canadian_rental_sale or canadian_taxable_personal_use_sale):
             # A residence held long enough to qualify for §121 is by definition held over a year,
             # so the excess above the exclusion is always a long-term gain.
             self.person.income.add(IncomeType.LONG_TERM_CAPITAL_GAIN, taxable_gain, source="home_sale")
@@ -424,6 +439,11 @@ class Home(Asset):
                 net_proceeds=net_proceeds,
                 taxable_gain=taxable_gain,
                 **({"date": sale_date.isoformat(), "rental_gain_cad": str(gain)} if canadian_rental_sale else {}),
+                **(
+                    {"date": sale_date.isoformat(), "personal_use_gain_cad": str(max(0.0, gain))}
+                    if canadian_taxable_personal_use_sale
+                    else {}
+                ),
             )
         )
         return net_proceeds

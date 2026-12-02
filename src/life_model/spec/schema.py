@@ -349,6 +349,7 @@ class OpeningOntarioActivity(SpecModel):
     dividends: dict[str, CashAmount] = Field(default_factory=dict)
     rentals: dict[str, tuple[CashAmount, CashAmount, CashAmount]] = Field(default_factory=dict)
     rental_sales: dict[str, Decimal] = Field(default_factory=dict)
+    property_sales: dict[str, CashAmount] = Field(default_factory=dict)
     pensions: dict[str, tuple[Literal["cpp", "oas"], CashAmount, CashAmount]] = Field(default_factory=dict)
     donations: dict[str, CashAmount] = Field(default_factory=dict)
     income_entries: list[OpeningIncomeEntry] = Field(default_factory=list)
@@ -4310,6 +4311,12 @@ class SellHomeEvent(EventBase):
         False,
         description="Under the Ontario return policy, specify that the entire gain qualifies for the "
         "Canadian principal residence exemption and the designation will be reported.",
+    )
+    canadian_taxable_personal_use_sale: bool = spec_field(
+        False,
+        description="Under the Ontario return policy, dispose of a personal-use secondary home as a "
+        "fully taxable capital property (no partial principal-residence designation or small-property "
+        "minimum rule); gains are taxable and personal-use losses are deemed nil.",
     )
 
 

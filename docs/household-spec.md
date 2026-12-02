@@ -252,6 +252,7 @@ Separate Ontario-resident estate return for retained domestic interest and eligi
 | `dividends` | map[string → Decimal] |  | {} |  |  |
 | `rentals` | map[string → list[Decimal, Decimal, Decimal]] |  | {} |  |  |
 | `rental_sales` | map[string → Decimal] |  | {} |  |  |
+| `property_sales` | map[string → Decimal] |  | {} |  |  |
 | `pensions` | map[string → list[`"cpp"` \\| `"oas"`, Decimal, Decimal]] |  | {} |  |  |
 | `donations` | map[string → Decimal] |  | {} |  |  |
 | `income_entries` | list[[OpeningIncomeEntry](#openingincomeentry)] |  | [] |  |  |
@@ -1946,6 +1947,7 @@ Sell a home: pay off secured debt, realize equity and apply the residence tax po
 | `selling_cost_fixed` | Decimal | currency | `0` |  | Fixed selling expenses in addition to the percentage commission. |
 | `canadian_rental_sale` | boolean |  | `False` |  | Dispose of a converted Ontario rental at market value. |
 | `canadian_principal_residence` | boolean |  | `False` |  | Under the Ontario return policy, specify that the entire gain qualifies for the Canadian principal residence exemption and the designation will be reported. |
+| `canadian_taxable_personal_use_sale` | boolean |  | `False` |  | Under the Ontario return policy, dispose of a personal-use secondary home as a fully taxable capital property (no partial principal-residence designation or small-property minimum rule); gains are taxable and personal-use losses are deemed nil. |
 
 ## ConvertHomeToOntarioRentalEvent
 

@@ -1671,18 +1671,25 @@ class _SpecChecker:
             if isinstance(event, s.SellHomeEvent):
                 if not is_kind(event.home, s.Home):
                     self.error(f"{path}.home", f"unknown home {event.home!r}", code="unknown_reference")
-                if event.canadian_principal_residence and event.canadian_rental_sale:
-                    self.error(path, "choose residence designation or taxable rental disposition")
-                if self.spec.meta.ontario_retirement_tax is not None and not (
-                    event.canadian_principal_residence or event.canadian_rental_sale
-                ):
+                canadian_flags = sum(
+                    (
+                        event.canadian_principal_residence,
+                        event.canadian_rental_sale,
+                        event.canadian_taxable_personal_use_sale,
+                    )
+                )
+                if canadian_flags > 1:
+                    self.error(
+                        path,
+                        "choose at most one Canadian home sale treatment (principal residence, rental, or taxable personal-use)",
+                    )
+                if self.spec.meta.ontario_retirement_tax is not None and canadian_flags == 0:
                     self.error(
                         f"{path}.canadian_principal_residence",
-                        "Ontario home sales require an explicit fully exempt principal residence designation",
+                        "Ontario home sales require an explicit fully exempt principal residence designation, "
+                        "taxable rental disposition, or taxable personal-use sale",
                     )
-                if self.spec.meta.ontario_retirement_tax is None and (
-                    event.canadian_principal_residence or event.canadian_rental_sale
-                ):
+                if self.spec.meta.ontario_retirement_tax is None and canadian_flags > 0:
                     self.error(f"{path}.canadian_principal_residence", "requires the Ontario return policy")
             if isinstance(event, s.MortgageRenewalEvent | s.MortgageMaturityEvent | s.MortgagePrepaymentEvent):
                 target = item_ids.get(event.home)
