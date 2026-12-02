@@ -88,6 +88,11 @@ Builds: `LifeModel`.
 | `estimate_registered_withholding` | boolean |  | `False` |  | Estimate non-Quebec lump-sum withholding on automatic withdrawals and scheduled payments without an explicit withholding amount. Each payment is treated as a separate request. |
 | `oas_recovery_thresholds` | map[integer → Decimal] |  | {} |  | Scenario OAS recovery thresholds by actual tax year, overriding the selected rate table. |
 | `opening_balances` | map[integer → [OpeningOntarioTaxBalance](#openingontariotaxbalance)] |  | {} |  | Outstanding prior-year personal tax balances keyed by tax year. |
+| `rrif_split_fraction` | Decimal |  | `0` |  | Joint pension split election for eligible ordinary RRIF payments, between living spouses. |
+| `spouse_rollover_at_death` | boolean |  | `False` |  | Assume eligible property rolls to the surviving spouse and qualifying registered designations are in place. |
+| `inherited_tax_balances` | list[[OpeningEstateTaxBalance](#openingestatetaxbalance)] |  | [] |  | Outstanding final or prior returns the owner pays for an inherited estate. |
+| `opening_activity` | [OpeningOntarioActivity](#openingontarioactivity) (optional) |  | — |  | Income and tax already booked before the opening month, with cash already reflected in balances. |
+| `opening_fx_realized` | Decimal |  | `0` |  | Net CAD foreign-cash gain or loss realized in the opening year before simulation. |
 | `opening_allocation_marginal_rate` | number (optional) | fraction | — |  | Opening year's cash allocation rate carried from a simulation snapshot. |
 | `opening_amt_carryforwards` | map[integer → Decimal] | CAD | {} |  | Unrecovered prior-7-year federal AMT carryforward balances keyed by origin tax year. |
 
@@ -109,6 +114,111 @@ A prior year's remaining tax balance as of the opening date.
 |---|---|---|---|---|---|
 | `balance` | Decimal | CAD | **required** |  | CAD payable (positive) or refund receivable (negative). |
 | `settles_on` | date |  | **required** |  | Scheduled date for the cash payment or refund. |
+
+## OpeningEstateTaxBalance
+
+| Field | Type | Unit | Default | Maps to | Description |
+|---|---|---|---|---|---|
+| `balance` | Decimal | CAD | **required** |  | CAD payable (positive) or refund receivable (negative). |
+| `settles_on` | date |  | **required** |  | Scheduled date for the cash payment or refund. |
+| `tax_year` | integer |  | **required** |  |  |
+| `estate` | string |  | **required** |  |  |
+
+## OpeningOntarioActivity
+
+| Field | Type | Unit | Default | Maps to | Description |
+|---|---|---|---|---|---|
+| `employment` | map[string → [OntarioReportedEmployment](#ontarioreportedemployment)] |  | {} |  |  |
+| `statements` | map[string → [OntarioReportedStatement](#ontarioreportedstatement)] |  | {} |  |  |
+| `exercises` | map[string → list[[OpeningOptionExercise](#openingoptionexercise), Decimal, Decimal]] |  | {} |  |  |
+| `dispositions` | map[string → [OpeningShareDisposition](#openingsharedisposition)] |  | {} |  |  |
+| `dividends` | map[string → Decimal] |  | {} |  |  |
+| `rentals` | map[string → list[Decimal, Decimal, Decimal]] |  | {} |  |  |
+| `rental_sales` | map[string → Decimal] |  | {} |  |  |
+| `pensions` | map[string → list[`"cpp"` \\| `"oas"`, Decimal, Decimal]] |  | {} |  |  |
+| `donations` | map[string → Decimal] |  | {} |  |  |
+| `income_entries` | list[[OpeningIncomeEntry](#openingincomeentry)] |  | [] |  |  |
+| `rrsp_deduction` | Decimal |  | `0` |  |  |
+| `tax_withheld` | number |  | `0.0` |  |  |
+| `rrif_tax_withheld` | number |  | `0.0` |  |  |
+
+## OntarioReportedEmployment
+
+Employment already paid, with deductible CPP and EI amounts reconciled to the owner's limits.
+
+| Field | Type | Unit | Default | Maps to | Description |
+|---|---|---|---|---|---|
+| `salary` | Decimal | CAD | **required** |  | Taxable employment income. |
+| `base_cpp` | Decimal | CAD | **required** |  | Base CPP eligible for the non-refundable credit. |
+| `enhanced_cpp` | Decimal | CAD | **required** |  | Enhanced CPP and CPP2 deductible from net income. |
+| `ei` | Decimal | CAD | **required** |  | Employment insurance premiums eligible for the credit. |
+| `withheld` | Decimal | CAD | **required** |  | Income tax withheld. |
+
+## OntarioReportedStatement
+
+Reported Ontario tax amounts whose cash effects are accounted for elsewhere.
+
+| Field | Type | Unit | Default | Maps to | Description |
+|---|---|---|---|---|---|
+| `employment` | [OntarioReportedEmployment](#ontarioreportedemployment) (optional) |  | — |  | Employment statement amounts. |
+| `ei_benefits` | [OntarioReportedEI](#ontarioreportedei) (optional) |  | — |  | Employment Insurance benefit amounts. |
+| `option` | [OntarioReportedOption](#ontarioreportedoption) (optional) |  | — |  | Security option benefit, deduction and tax. |
+| `taxable_interest` | Decimal | CAD | `0` |  | Additional reported taxable interest. |
+| `cpp_overpayment` | Decimal | CAD | `0` |  | Assessed or scenario CPP overpayment credit, determined separately. |
+| `noneligible_dividends` | Decimal | CAD | `0` |  | Actual non-eligible Canadian dividends already accounted for in cash. |
+| `cpp_retirement` | Decimal | CAD | `0` |  | Gross CPP retirement already received. |
+| `oas_benefits` | Decimal | CAD | `0` |  | Gross OAS already received. |
+| `pension_withheld` | Decimal | CAD | `0` |  | Income tax and recovery withheld on those reported public pensions. |
+
+## OntarioReportedEI
+
+Taxable Employment Insurance benefits reported for this owner.
+
+| Field | Type | Unit | Default | Maps to | Description |
+|---|---|---|---|---|---|
+| `taxable` | Decimal | CAD | **required** |  | Taxable EI benefits, including any special benefits. |
+| `withheld` | Decimal | CAD | **required** |  | Income tax withheld on EI benefits. |
+| `repayable_regular` | Decimal | CAD | **required** |  | Regular benefits subject to the repayment test. Enter zero for exempt benefits. |
+
+## OntarioReportedOption
+
+Option tax amounts recorded after the exercise has been accounted for separately.
+
+| Field | Type | Unit | Default | Maps to | Description |
+|---|---|---|---|---|---|
+| `benefit` | Decimal | CAD | **required** |  | Taxable employment benefit on exercise. |
+| `deduction` | Decimal | CAD | **required** |  | Applicable security option deduction. |
+| `withheld` | Decimal | CAD | **required** |  | Income tax withheld on exercise, excluding CPP. |
+
+## OpeningOptionExercise
+
+| Field | Type | Unit | Default | Maps to | Description |
+|---|---|---|---|---|---|
+| `quantity` | integer |  | **required** |  |  |
+| `strike_cost` | Decimal |  | **required** |  |  |
+| `benefit` | Decimal |  | **required** |  |  |
+| `basis_added` | Decimal |  | **required** |  |  |
+| `deduction` | Decimal |  | **required** |  |  |
+
+## OpeningShareDisposition
+
+| Field | Type | Unit | Default | Maps to | Description |
+|---|---|---|---|---|---|
+| `quantity` | integer |  | **required** |  |  |
+| `proceeds` | Decimal |  | **required** |  |  |
+| `fees` | Decimal |  | **required** |  |  |
+| `basis_disposed` | Decimal |  | **required** |  |  |
+
+## OpeningIncomeEntry
+
+| Field | Type | Unit | Default | Maps to | Description |
+|---|---|---|---|---|---|
+| `income_type` | string |  | **required** |  |  |
+| `amount` | number |  | **required** |  |  |
+| `fica_wages` | number |  | `0` |  |  |
+| `gross` | number |  | `0` |  |  |
+| `source` | string (optional) |  | — |  |  |
+| `month` | integer (optional) |  | — |  |  |
 
 ## Economy
 
@@ -177,6 +287,9 @@ Builds: `Person`.
 | `accounts` | list[one of: [BankAccount](#bankaccount), [CashReserveAccount](#cashreserveaccount), [ForeignCashAccount](#foreigncashaccount), [PrivateShareAccount](#privateshareaccount), [PrivateOptionAccount](#privateoptionaccount), [PrivateShareIssuanceAccount](#privateshareissuanceaccount), [ShareSaleReceivableAccount](#sharesalereceivableaccount), [FixedIncomeAccount](#fixedincomeaccount), [BrokerageAccount](#brokerageaccount), [Job401k](#job401k), [TraditionalIRA](#traditionalira), [RothIRA](#rothira), [RRSP](#rrsp), [RRIF](#rrif), [TFSA](#tfsa), [HealthSavingsAccount](#healthsavingsaccount), [Plan529](#plan529), [InheritedPretaxAccount](#inheritedpretaxaccount), [Pension](#pension), [Annuity](#annuity), [DonorAdvisedFund](#donoradvisedfund), [Trust](#trust)] |  | [] |  | Accounts, discriminated by 'kind'. |
 | `rrsp_room` | [CanadianRRSPRoom](#canadianrrsproom) (optional) |  | — |  | Shared room for dated RRSP contributions. |
 | `tfsa_room` | [CanadianTFSARoom](#canadiantfsaroom) (optional) |  | — |  | One shared contribution room for this owner. |
+| `estate_beneficiary` | string (optional) |  | — |  | Recipient of the residual estate and payer of its outstanding obligations. |
+| `opening_assessed_tax` | number | USD | `0.0` |  | Opening U.S. return balance due at the April settlement. |
+| `opening_tax_refund` | number | USD | `0.0` |  | Opening U.S. return refund expected at the April settlement. |
 | `unpaid_bills_debt` | number | USD | `0.0` | `Person.unpaid_bills_debt` | Opening balance of unpaid bills carried into the first month's settlement. |
 | `debts` | list[one of: [CarLoan](#carloan), [StudentLoan](#studentloan), [CreditCard](#creditcard), [HomeEquityLine](#homeequityline), [BridgeLine](#bridgeline)] |  | [] |  | Debts (car, student, credit_card, heloc, bridge_line). |
 | `housing` | list[one of: [Home](#home), [Rental](#rental)] |  | [] |  | Homes and rentals. |
@@ -457,6 +570,24 @@ Builds: `PendingPrivateShares`.
 | `quantity` | integer |  | **required** |  | Number of paid-for shares awaiting release. |
 | `cad_basis` | Decimal | CAD | **required** |  | Share of the CAD pooled cost base assigned to this opening position. |
 | `available_on` | date |  | **required** |  | Date those shares become available for sale. |
+| `recognition` | [FundedOptionRecognition](#fundedoptionrecognition) (optional) |  | — |  | Booked cash and future income recognition for an already funded exercise. |
+
+## FundedOptionRecognition
+
+| Field | Type | Unit | Default | Maps to | Description |
+|---|---|---|---|---|---|
+| `funded_on` | date |  | **required** |  |  |
+| `tax_on` | date |  | **required** |  |  |
+| `balance` | Decimal |  | **required** |  |  |
+| `strike_cost` | Decimal |  | **required** |  |  |
+| `benefit` | Decimal |  | **required** |  |  |
+| `deduction` | Decimal |  | **required** |  |  |
+| `cash_paid` | Decimal |  | **required** |  |  |
+| `cash_currency` | `"CAD"` \\| `"USD"` |  | **required** |  |  |
+| `income_tax_withheld` | Decimal |  | **required** |  |  |
+| `payroll_withheld` | Decimal |  | **required** |  |  |
+| `reported_withholding` | Decimal |  | **required** |  |  |
+| `reported_payroll` | Decimal |  | **required** |  |  |
 
 ## ShareSaleReceivableAccount
 
@@ -623,10 +754,19 @@ Builds: `RothIRA`.
 | `id` | string (optional) |  | — |  | Optional identifier for this account, unique across the spec. Required when another entry references it (a 401k's job, an event's target, a relative event's anchor). |
 | `balance` | number | CAD | `0.0` |  | Opening balance. |
 | `growth_pct` | number \\| `"economy"` | percent | `"economy"` |  | Annual return. |
+| `opening_year` | [OpeningRRIFYear](#openingrrifyear) (optional) |  | — |  | This year's calculated minimum and withdrawals already posted before opening. |
 | `kind` | `"rrif"` |  | **required** |  |  |
 | `owner_birth` | date |  | **required** |  | Full birth date of the annuitant. |
 | `established_year` | integer | year | **required** |  | Calendar year the RRIF was established. |
 | `minimum_age_birth` | date (optional) |  | — |  | Birth date elected for minimum withdrawals. |
+
+## OpeningRRIFYear
+
+| Field | Type | Unit | Default | Maps to | Description |
+|---|---|---|---|---|---|
+| `minimum` | Decimal |  | **required** |  |  |
+| `minimum_paid` | Decimal |  | **required** |  |  |
+| `total_withdrawals` | Decimal |  | **required** |  |  |
 
 ## TFSA
 
@@ -929,6 +1069,8 @@ Builds: `Home`.
 |---|---|---|---|---|---|
 | `kind` | `"home"` |  | **required** |  |  |
 | `id` | string (optional) |  | — |  | Optional identifier for this home, unique across the spec. Required when another entry references it (a 401k's job, an event's target, a relative event's anchor). |
+| `ontario_rental` | [OntarioRentalState](#ontariorentalstate) (optional) |  | — |  | Terms and indexation base date of a previously converted Ontario rental. |
+| `appreciation_anchor` | date (optional) |  | — |  | Date of the last intra-year property valuation for year-end growth. |
 | `name` | string |  | `"Home"` | `Home.name` | Name of the house. |
 | `purchase_price` | number | USD | **required** | `Home.purchase_price` | Purchase price (the original value PMI is measured against; the market value and cost basis unless current_value / cost_basis are given). |
 | `value_growth_pct` | number \\| `"economy"` | percent (typically > 1) | `"economy"` | `Home.value_yearly_increase` | Yearly appreciation; 'economy' follows home appreciation. |
@@ -942,6 +1084,16 @@ Builds: `Home`.
 | `pmi` | boolean |  | `True` | `Home.pmi` | False: the mortgage carries no private mortgage insurance (already cancelled, lender-paid). |
 | `pmi_monthly` | number (optional) | USD/month | — | `Home.pmi_monthly` | The statement's PMI premium (instead of the configured rate times the balance). PMI ends at 80% of the original value (by request), 78% by the original schedule, or the term's midpoint. |
 | `closing_cost_pct` | number (optional) | percent | — | `Home.closing_cost_percent` | Closing costs of a purchase, percent of the price (configured default when unset). |
+
+## OntarioRentalState
+
+| Field | Type | Unit | Default | Maps to | Description |
+|---|---|---|---|---|---|
+| `started_on` | date |  | **required** |  |  |
+| `rent_monthly` | Decimal | CAD/month | **required** |  | Gross rent at conversion. |
+| `operating_cost_monthly` | Decimal | CAD/month | **required** |  | Operating costs at conversion. |
+| `eligible_interest_fraction` | Decimal |  | **required** |  |  |
+| `annual_index_pct` | Decimal | percent | `0` |  | Annual indexation. |
 
 ## Mortgage
 
@@ -1346,7 +1498,7 @@ Builds: `Corporation`.
 | `cash` | Decimal | CAD | **required** |  | Opening corporate CAD cash. |
 | `fiscal_year_end_month` | integer |  | `12` |  | Last month of the fiscal year, closing on its last day. |
 | `shortfall_dividends_from` | date (optional) |  | — |  | First date when the corporate_dividend withdrawal step can use this corporation. |
-| `investments` | [CorporateInterestAccountSpec](#corporateinterestaccountspec) (optional) |  | — |  | Corporate interest-bearing balance and its scenario yield. |
+| `investments` | [CorporateInterestAccountSpec](#corporateinterestaccountspec) \\| list[[CorporateInterestAccountSpec](#corporateinterestaccountspec)] (optional) |  | — |  | Corporate interest-bearing balances, each with its scenario yield. |
 | `investment_interest_ytd` | Decimal | CAD | `0` |  | Domestic interest already earned in the opening fiscal year. |
 | `nerdtoh` | Decimal | CAD | `0` |  | Opening non-eligible refundable dividend tax on hand. |
 | `dividends_paid_ytd` | Decimal | CAD | `0` |  | Qualifying non-eligible dividends already paid in the opening fiscal year. |
@@ -1367,6 +1519,7 @@ Builds: `CorporateInterestAccount`.
 
 | Field | Type | Unit | Default | Maps to | Description |
 |---|---|---|---|---|---|
+| `id` | string (optional) |  | — |  | Optional identifier for this corporate investment, unique across the spec. Required when another entry references it (a 401k's job, an event's target, a relative event's anchor). |
 | `balance` | Decimal | CAD | **required** |  | Opening invested balance. |
 | `annual_yield_pct` | Decimal | percent | **required** |  | Nominal annual interest rate. Interest credits monthly. |
 
@@ -1802,16 +1955,10 @@ Sell from a named brokerage account into one of the owner's bank accounts on a c
 
 ## OntarioTaxStatementEvent
 
-Record reported tax amounts whose cash effects are accounted for elsewhere.
+Book a reported tax statement on its effective date.
 
 | Field | Type | Unit | Default | Maps to | Description |
 |---|---|---|---|---|---|
-| `id` | string |  | **required** |  | Unique id of the reported tax facts. |
-| `at` | [At](#at) |  | **required** |  | When the event happens: {year}, {age} or {relative: {after, years}}. |
-| `person` | string |  | **required** |  | Person the event applies to. |
-| `name` | string (optional) |  | — |  | Description shown in the event list. |
-| `same_day_order` | integer |  | `0` |  | For events on the same date with equal engine priority and dependency depth, lower values run first. Automatic settlement and account-opening priorities still apply. |
-| `action` | `"ontario_tax_statement"` |  | **required** |  |  |
 | `employment` | [OntarioReportedEmployment](#ontarioreportedemployment) (optional) |  | — |  | Employment statement amounts. |
 | `ei_benefits` | [OntarioReportedEI](#ontarioreportedei) (optional) |  | — |  | Employment Insurance benefit amounts. |
 | `option` | [OntarioReportedOption](#ontarioreportedoption) (optional) |  | — |  | Security option benefit, deduction and tax. |
@@ -1821,38 +1968,12 @@ Record reported tax amounts whose cash effects are accounted for elsewhere.
 | `cpp_retirement` | Decimal | CAD | `0` |  | Gross CPP retirement already received. |
 | `oas_benefits` | Decimal | CAD | `0` |  | Gross OAS already received. |
 | `pension_withheld` | Decimal | CAD | `0` |  | Income tax and recovery withheld on those reported public pensions. |
-
-## OntarioReportedEmployment
-
-Employment already paid, with deductible CPP and EI amounts reconciled to the owner's limits.
-
-| Field | Type | Unit | Default | Maps to | Description |
-|---|---|---|---|---|---|
-| `salary` | Decimal | CAD | **required** |  | Taxable employment income. |
-| `base_cpp` | Decimal | CAD | **required** |  | Base CPP eligible for the non-refundable credit. |
-| `enhanced_cpp` | Decimal | CAD | **required** |  | Enhanced CPP and CPP2 deductible from net income. |
-| `ei` | Decimal | CAD | **required** |  | Employment insurance premiums eligible for the credit. |
-| `withheld` | Decimal | CAD | **required** |  | Income tax withheld. |
-
-## OntarioReportedEI
-
-Taxable Employment Insurance benefits reported for this owner.
-
-| Field | Type | Unit | Default | Maps to | Description |
-|---|---|---|---|---|---|
-| `taxable` | Decimal | CAD | **required** |  | Taxable EI benefits, including any special benefits. |
-| `withheld` | Decimal | CAD | **required** |  | Income tax withheld on EI benefits. |
-| `repayable_regular` | Decimal | CAD | **required** |  | Regular benefits subject to the repayment test. Enter zero for exempt benefits. |
-
-## OntarioReportedOption
-
-Option tax amounts recorded after the exercise has been accounted for separately.
-
-| Field | Type | Unit | Default | Maps to | Description |
-|---|---|---|---|---|---|
-| `benefit` | Decimal | CAD | **required** |  | Taxable employment benefit on exercise. |
-| `deduction` | Decimal | CAD | **required** |  | Applicable security option deduction. |
-| `withheld` | Decimal | CAD | **required** |  | Income tax withheld on exercise, excluding CPP. |
+| `id` | string |  | **required** |  | Unique id of the reported tax facts. |
+| `at` | [At](#at) |  | **required** |  | When the event happens: {year}, {age} or {relative: {after, years}}. |
+| `person` | string |  | **required** |  | Person the event applies to. |
+| `name` | string (optional) |  | — |  | Description shown in the event list. |
+| `same_day_order` | integer |  | `0` |  | For events on the same date with equal engine priority and dependency depth, lower values run first. Automatic settlement and account-opening priorities still apply. |
+| `action` | `"ontario_tax_statement"` |  | **required** |  |  |
 
 ## CharitableGiftEvent
 
@@ -1898,6 +2019,7 @@ Move money between the corporation's operating cash and interest-bearing account
 | `same_day_order` | integer |  | `0` |  | For events on the same date with equal engine priority and dependency depth, lower values run first. Automatic settlement and account-opening priorities still apply. |
 | `corporation` | string |  | **required** |  | Corporation id. Set person to its shareholder. |
 | `action` | `"corporate_investment_transfer"` |  | **required** |  |  |
+| `investment` | string (optional) |  | — |  | Investment id within this corporation. |
 | `amount` | Decimal (optional) | CAD | — |  | CAD invested (positive) or withdrawn (negative). |
 | `cash_to_keep` | Decimal (optional) | CAD | — |  | Invest settled cash above this reserve and existing unpaid obligations. |
 

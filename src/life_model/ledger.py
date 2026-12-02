@@ -466,13 +466,11 @@ def balance_sheet_lines(agent: Any) -> list[tuple[str, float, Any]]:
     if isinstance(agent, Corporation):
         return agent.balance_sheet_lines()
     if isinstance(agent, Person):
-        lines = [
-            (cash_label(agent), agent.cash, agent),
-            (debt_label(agent), -agent.debt, agent),
-        ]
-        # A filed return's balance due (a liability) or refund (an asset) until April.
-        if getattr(agent, "taxes_owed", 0.0):
-            lines.append((f"TaxDue:{agent.unique_id}", -agent.taxes_owed, agent))
+        lines = [(cash_label(agent), agent.cash, agent)]
+        lines.extend(
+            (debt.ledger_label, -debt.balance, agent)
+            for debt in agent.liabilities if not debt.contracted and (debt.balance or not debt.reserved_as_tax)
+        )
         if getattr(agent, "tax_refund_due", 0.0):
             lines.append((f"TaxRefund:{agent.unique_id}", agent.tax_refund_due, agent))
         return lines

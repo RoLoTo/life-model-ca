@@ -1,5 +1,6 @@
 """Dated exercise and release of shares under an opening non-CCPC option grant."""
 
+from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_DOWN, Decimal
 
@@ -7,7 +8,7 @@ from ..base_classes import FinancialAccount
 from ..ledger import FlowKind
 from ..lifeevents import LifeEvent
 from ..model import Event, EventKind, LifeModelAgent, snap_money
-from ..tax.canadian_equity import option_exercise_amounts
+from ..tax.canadian_equity import OptionExercise, option_exercise_amounts
 from ..tax.ontario import money
 from .bank import BankAccount
 from .foreign_cash import ForeignCash
@@ -28,6 +29,19 @@ class OptionExerciseShortfall(ValueError):
         super().__init__(
             f"Option exercise {event_id} on {on.isoformat()} needs {currency} {amount:.2f} in additional settled cash"
         )
+
+
+@dataclass(frozen=True)
+class FundedOption:
+    funded_on: date
+    tax_on: date
+    purchase: OptionExercise
+    cash_paid: Decimal
+    cash_currency: str
+    income_tax_withheld: Decimal
+    payroll_withheld: Decimal
+    reported_withholding: Decimal
+    reported_payroll: Decimal
 
 
 class PrivateOptionGrant(LifeModelAgent):
@@ -174,46 +188,12 @@ class PrivateOptionGrant(LifeModelAgent):
         reported_withholding = money(income_tax_withheld * tax_fx) if native_cash else income_tax_withheld
         reported_payroll = money(payroll_withheld * tax_fx) if native_cash else payroll_withheld
 
-        def recognize():
-            policy.record_option_exercise(
-                tax_on, event_id, purchase, withheld=reported_withholding, payroll_withheld=reported_payroll
-            )
-            self.holding.pool.add_shares(quantity, purchase.basis_added)
-            self.holding.pending_quantity += quantity
-            marked = money(quantity * self.holding.cad_price)
-            pending.balance = float(marked)
-            pending.unrecognized_option = False
-            ledger.post(
-                float(marked - book_strike),
-                FlowKind.VEST,
-                to_account=pending,
-                source="Employee option acquisition",
-                cause=cause,
-            )
-            self.model.event_log.add(
-                Event(
-                    EventKind.PRIVATE_OPTIONS_EXERCISED,
-                    person=self.owner,
-                    cause=event_id,
-                    date=tax_on.isoformat(),
-                    funded_on=on.isoformat(),
-                    quantity=quantity,
-                    taxable_benefit=float(purchase.benefit),
-                    cash_paid=float(total_cash),
-                    cad_basis_added=float(purchase.basis_added),
-                    cash_currency=payment_currency,
-                    income_tax_withheld_cad=float(reported_withholding),
-                    income_tax_withheld=float(income_tax_withheld),
-                    payroll_withheld_cad=float(reported_payroll),
-                    payroll_withheld=float(payroll_withheld),
-                )
-            )
-
+        pending.funded_option = FundedOption(
+            on, tax_on, purchase, total_cash, payment_currency,
+            income_tax_withheld, payroll_withheld, reported_withholding, reported_payroll,
+        )
         if tax_on == on:
-            recognize()
-        else:
-            pending.unrecognized_option = True
-            pending.recognize_option = recognize
+            pending.recognize_option()
         return pending
 
     def _blocked(self, on: date, event_id: str, quantity: int, reason: str) -> None:
@@ -270,13 +250,55 @@ class PendingPrivateShares(FinancialAccount):
         self.name = name
         self.quantity = quantity
         self.available_on = available_on
-        self.unrecognized_option = False
-        self.recognize_option = None
+        self.funded_option: FundedOption | None = None
         self.issued = False
         super().__init__(owner, float(money(quantity * holding.cad_price)) if opening else 0.0)
         if register_on_open:
             holding.pool.add_shares(quantity, cad_basis)
             holding.pending_quantity += quantity
+
+    @property
+    def unrecognized_option(self) -> bool:
+        return self.funded_option is not None
+
+    def recognize_option(self) -> None:
+        funded = self.funded_option
+        if funded is None or self.owner.is_deceased:
+            return
+        purchase = funded.purchase
+        policy = self.model.tax_policy_for(self.owner)
+        policy.record_option_exercise(
+            funded.tax_on, self.name, purchase, withheld=funded.reported_withholding,
+            payroll_withheld=funded.reported_payroll,
+        )
+        self.holding.pool.add_shares(self.quantity, purchase.basis_added)
+        self.holding.pending_quantity += self.quantity
+        marked = money(self.quantity * self.holding.cad_price)
+        difference = marked - Decimal(str(self.balance))
+        self.balance = float(marked)
+        self.funded_option = None
+        self.model.ledger.post(
+            float(difference), FlowKind.VEST, to_account=self, source="Employee option acquisition",
+            cause=f"Exercise private options {self.name} on {funded.funded_on.isoformat()}",
+        )
+        self.model.event_log.add(
+            Event(
+                EventKind.PRIVATE_OPTIONS_EXERCISED, person=self.owner, cause=self.name,
+                date=funded.tax_on.isoformat(), funded_on=funded.funded_on.isoformat(),
+                quantity=self.quantity, taxable_benefit=float(purchase.benefit), cash_paid=float(funded.cash_paid),
+                cad_basis_added=float(purchase.basis_added), cash_currency=funded.cash_currency,
+                income_tax_withheld_cad=float(funded.reported_withholding),
+                income_tax_withheld=float(funded.income_tax_withheld),
+                payroll_withheld_cad=float(funded.reported_payroll), payroll_withheld=float(funded.payroll_withheld),
+            )
+        )
+
+    def recognition_event(self) -> LifeEvent:
+        when = self.funded_option.tax_on
+        event = LifeEvent(when.year, f"Recognize funded options for {self.name}", self.recognize_option,
+                          month=when.month, day=when.day)
+        event.same_day_priority = -2
+        return event
 
     def issue(self) -> None:
         if self.owner.is_deceased or self.issued:

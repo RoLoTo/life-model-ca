@@ -11,7 +11,7 @@ from typing import ClassVar
 
 from ..base_classes import FinancialAccount, TaxAdvantagedAccount, TaxTreatment
 from ..canada.payroll import cents
-from ..cash_funding import FundingQuote
+from ..cash_funding import FundingQuote, WithdrawalBucket
 from ..ledger import FlowKind
 from ..model import Event, EventKind, LifeModelAgent, snap_money
 from ..tax.income import IncomeType
@@ -373,6 +373,7 @@ class CanadianRetirementAccount(TaxAdvantagedAccount):
         owner_birth: date,
         convert_at_maturity: bool,
         established_rrif_year: int | None = None,
+        opening_rrif_year: tuple[Decimal, Decimal, Decimal] | None = None,
         minimum_age_birth: date | None = None,
         room: RRSPContributionRoom | None = None,
     ):
@@ -386,6 +387,7 @@ class CanadianRetirementAccount(TaxAdvantagedAccount):
             established_rrif_year is not None
             and established_rrif_year < owner.model.start_year
             and owner.model.start_month != 1
+            and opening_rrif_year is None
         ):
             raise ValueError("An existing RRIF requires a January opening to size the full-year minimum")
         if established_rrif_year is None and owner.model.year > owner_birth.year + 71:
@@ -399,6 +401,7 @@ class CanadianRetirementAccount(TaxAdvantagedAccount):
         self.minimum_age_birth = minimum_age_birth or owner_birth
         self.convert_at_maturity = convert_at_maturity
         self.minimum_by_year: dict[int, Decimal] = {}
+        self.opening_rrif_year = opening_rrif_year
         self.withdrawals_this_year = D(0)
         self.minimum_paid = 0.0
         self.model.registries.canadian_deferred.register(owner, self)
@@ -495,6 +498,12 @@ class CanadianRetirementAccount(TaxAdvantagedAccount):
 
     def on_year_start(self):
         year = self.model.year
+        if year == self.model.start_year and self.opening_rrif_year is not None:
+            minimum, paid, withdrawn = self.opening_rrif_year
+            self.minimum_by_year[year] = minimum
+            self.minimum_paid = float(paid)
+            self.withdrawals_this_year = withdrawn
+            return
         applies = self.rrif_since is not None and self.rrif_since < year
         minimum = D(0)
         if applies:
@@ -503,6 +512,13 @@ class CanadianRetirementAccount(TaxAdvantagedAccount):
         self.minimum_by_year[year] = minimum
         self.withdrawals_this_year = D(0)
         self.minimum_paid = 0.0
+
+    def withdrawal_buckets(self, source: str):
+        if source != "pretax":
+            return ()
+        return (WithdrawalBucket(
+            3, self.balance, self.draw_cash, self.draw_cause, 1.0, withhold=True,
+        ),)
 
     def remaining_minimum(self, year: int) -> Decimal:
         return max(D(0), self.minimum_by_year.get(year, D(0)) - cents(self.withdrawals_this_year))

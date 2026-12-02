@@ -4,6 +4,7 @@
 # https://github.com/sw23/life-model/blob/main/LICENSE
 
 from ..base_classes import Investment
+from ..cash_funding import WithdrawalBucket
 from ..ledger import FlowKind
 from ..model import Event, EventKind
 from ..people.person import Person
@@ -58,6 +59,22 @@ class InheritedPretaxAccount(Investment):
         actual = min(amount, self.balance)
         self.balance -= actual
         return actual
+
+    def distribute(self, amount: float) -> float:
+        paid = self.withdraw(amount)
+        self.person.income.add(IncomeType.PRETAX_DISTRIBUTION, paid, source="inherited")
+        return paid
+
+    def withdrawal_buckets(self, source: str):
+        if source != "pretax":
+            return ()
+        return (WithdrawalBucket(
+            4, self.balance, self.distribute, "inherited IRA withdrawal", 1.0,
+        ),)
+
+    def funding_quotes(self, when, rates):
+        return tuple(bucket.quote("pretax", self.expected_growth_rate, rates)
+                     for bucket in self.withdrawal_buckets("pretax"))
 
     def collect_stats(self):
         """Surface the remaining corpus in the useable-balance stat so the inherited money is visible

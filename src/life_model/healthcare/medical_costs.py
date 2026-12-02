@@ -77,22 +77,25 @@ class MedicalCosts(LifeModelAgent):
         year = self.model.year if year is None else year
         return self._band_cost(self.person.age) * self._medical_inflation_factor(year)
 
-    def health_policy(self):
-        """The person's active HEALTH policy with cost sharing, if any."""
-        for policy in self.model.registries.general_insurance_policies.get_items(self.person):
-            if policy.caps_medical_costs and policy.is_coverage_active:
-                return policy
-        return None
+    def health_policy(self, gross: float | None = None):
+        """Choose the lowest applicable share for the year's covered costs."""
+        total = self.gross_costs_ytd if gross is None else gross
+        return min(
+            (policy for policy in self.model.registries.general_insurance_policies.get_items(self.person)
+             if policy.caps_medical_costs and policy.is_coverage_active),
+            key=lambda policy: policy.out_of_pocket(total),
+            default=None,
+        )
 
     def _share_of(self, gross: float) -> float:
         """Record ``gross`` covered costs this year and return the person's share: all of it, or with a
         health policy the cost sharing (deductible, coinsurance, out-of-pocket maximum) on the year's total."""
-        policy = self.health_policy()
         total = self.gross_costs_ytd + gross
+        policy = self.health_policy(total)
         self.gross_costs_ytd = total
         if policy is None:
             return gross
-        charged = policy.out_of_pocket(total) - self.oop_ytd
+        charged = min(gross, max(0.0, policy.out_of_pocket(total) - self.oop_ytd))
         self.oop_ytd += charged
         return charged
 

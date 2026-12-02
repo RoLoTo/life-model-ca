@@ -192,11 +192,18 @@ class _Extractor:
                     cash=corp.cash,
                     fiscal_year_end_month=corp.fiscal_year_end_month,
                     shortfall_dividends_from=corp.shortfall_dividends_from,
-                    investments=s.CorporateInterestAccountSpec(
-                        balance=corp.investments.value, annual_yield_pct=corp.investments.annual_yield_pct
-                    )
-                    if corp.investments is not None
-                    else None,
+                    investments=[
+                        s.CorporateInterestAccountSpec(
+                            id=self.item_id(investment), balance=investment.value,
+                            annual_yield_pct=investment.annual_yield_pct,
+                        )
+                        for investment in corp.interest_accounts
+                    ] if corp.investments_as_list else (
+                        s.CorporateInterestAccountSpec(
+                            id=self.item_id(corp.investments), balance=corp.investments.value,
+                            annual_yield_pct=corp.investments.annual_yield_pct,
+                        ) if corp.investments is not None else None
+                    ),
                     investment_interest_ytd=corp.investment_interest.get(fiscal_year, Decimal(0)),
                     nerdtoh=corp.nerdtoh,
                     dividends_paid_ytd=corp.dividends_paid.get(fiscal_year, Decimal(0)),
@@ -244,7 +251,7 @@ class _Extractor:
     def opening_ontario_tax(self, tax, policy):
         if self.stepped:
             outstanding = {}
-            for entry in policy.tax_settlements():
+            for entry in (*policy.opening_balances.values(), *policy.returns.values()):
                 balance = entry.balance - entry.amount_settled
                 if balance and entry.tax_year < self.start:
                     outstanding[entry.tax_year] = s.OpeningOntarioTaxBalance(
@@ -257,8 +264,29 @@ class _Extractor:
                 rate = policy.settled_marginal_rate(self.start - 1)
                 if rate is None and self.start == self.model.start_year:
                     rate = policy.opening_allocation_marginal_rate
+            inherited = []
+            for source in self.model.ontario_taxpayers.values():
+                if source is policy:
+                    entries = source.inherited_tax_balances
+                elif source.estate_payer is policy.owner:
+                    entries = source.tax_settlements()
+                else:
+                    continue
+                for entry in entries:
+                    balance = entry.balance - entry.amount_settled
+                    if balance:
+                        inherited.append(s.OpeningEstateTaxBalance(
+                            estate=getattr(entry, "estate", None) or source.owner.name,
+                            tax_year=entry.tax_year, balance=balance, settles_on=entry.settlement,
+                        ))
+            activity = policy.year_to_date(self.start)
+            opening_activity = s.OpeningOntarioActivity(**activity) if any(activity.values()) else None
+            pool = policy.foreign_cash_pool
             tax = tax.model_copy(
                 update={
+                    "opening_activity": opening_activity,
+                    "inherited_tax_balances": inherited,
+                    "opening_fx_realized": pool.realized.get(self.start, Decimal(0)) if pool else Decimal(0),
                     "opening_balances": outstanding,
                     "opening_amt_carryforwards": amt_cf,
                     "opening_allocation_marginal_rate": rate,
@@ -391,7 +419,13 @@ class _Extractor:
             accounts=_sorted(self.accounts(person, job_ids), ACCOUNT_KIND_ORDER),
             tfsa_room=self.tfsa_room(person),
             rrsp_room=self.rrsp_room(person),
+            estate_beneficiary=(
+                self.pid(person.estate_beneficiary)
+                if person.estate_beneficiary is not None and not person.estate_beneficiary.is_deceased else None
+            ),
             unpaid_bills_debt=person.debt,
+            opening_assessed_tax=person.taxes_owed if person not in self.model.ontario_taxpayers else 0,
+            opening_tax_refund=person.tax_refund_due if person not in self.model.ontario_taxpayers else 0,
             debts=_sorted(self.debts(person, housing), DEBT_KIND_ORDER),
             housing=_sorted(housing, HOUSING_KIND_ORDER),
             insurance=_sorted(self.insurance(person), INSURANCE_KIND_ORDER),
@@ -765,8 +799,21 @@ class _Extractor:
                     )
                 )
                 for pending in pending_by_holding.get(agent.unique_id, ()):
-                    quantity += pending.quantity
-                    total_basis = agent.pool.cost_for(quantity)
+                    recognition = None
+                    funded = pending.funded_option
+                    if funded is not None:
+                        purchase = funded.purchase
+                        recognition = s.FundedOptionRecognition(
+                            **{key: value for key, value in asdict(funded).items() if key != "purchase"},
+                            balance=round(pending.balance, 2), strike_cost=purchase.strike_cost,
+                            benefit=purchase.benefit, deduction=purchase.deduction,
+                        )
+                        pending_basis = purchase.basis_added
+                        total_basis = basis
+                    else:
+                        quantity += pending.quantity
+                        total_basis = agent.pool.cost_for(quantity)
+                        pending_basis = total_basis - basis
                     out.append(
                         s.PrivateShareIssuanceAccount(
                             kind="private_share_issuance",
@@ -774,7 +821,8 @@ class _Extractor:
                             name=pending.name,
                             holding=self.item_id(agent),
                             quantity=pending.quantity,
-                            cad_basis=total_basis - basis,
+                            cad_basis=pending_basis,
+                            recognition=recognition,
                             available_on=pending.available_on,
                         )
                     )
@@ -916,6 +964,11 @@ class _Extractor:
                         kind="rrif",
                         established_year=account.rrif_since,
                         minimum_age_birth=account.minimum_age_birth,
+                        opening_year=s.OpeningRRIFYear(
+                            minimum=account.minimum_by_year[self.start],
+                            minimum_paid=round(account.minimum_paid, 2),
+                            total_withdrawals=round(account.withdrawals_this_year, 2),
+                        ) if self.stepped and self.model.month != 1 and self.start in account.minimum_by_year else None,
                         **common,
                     )
                 )
@@ -1311,6 +1364,10 @@ class _Extractor:
                     ),
                     current_value=_none_if(home.home_value, home.purchase_price),
                     cost_basis=_none_if(basis, home.purchase_price),
+                    ontario_rental=None if home.ontario_rental is None else s.OntarioRentalState(
+                        **asdict(home.ontario_rental)
+                    ),
+                    appreciation_anchor=home._appreciation_anchor if self.stepped else None,
                     purchase_year=None if home.purchase_period is None else home.purchase_period[0],
                     pmi=home.pmi,
                     pmi_monthly=home.pmi_monthly,
@@ -1335,6 +1392,8 @@ class _Extractor:
         out: list = []
         life_cfg = self.config.insurance.life
         for policy in person.life_insurance_policies:
+            if not policy.is_active:
+                continue
             whole = policy.policy_type == LifeInsuranceType.WHOLE
             if policy.premium_increase_type == PremiumIncreaseType.YEARLY:
                 schedule, increase = "yearly_increase", policy.yearly_increase_rate
@@ -1367,6 +1426,8 @@ class _Extractor:
             )
         general_cfg = self.config.insurance.general
         for policy in self.model.registries.general_insurance_policies.get_items(person):
+            if not policy.is_active:
+                continue
             kind = "ltc" if policy.insurance_type.name == "LONG_TERM_CARE" else policy.insurance_type.name.lower()
             out.append(
                 s.GeneralInsurance(
@@ -1618,15 +1679,6 @@ def _invest(account) -> dict:
 
 def spec_from_model(model) -> s.HouseholdSpec:
     """Read a :class:`~life_model.spec.schema.HouseholdSpec` off ``model`` (see the module docstring)."""
-    from ..account.private_options import PendingPrivateShares
-
-    if any(isinstance(account, PendingPrivateShares) and account.unrecognized_option for account in model.agents):
-        raise ValueError("Resume a funded but unrecognized option exercise by replaying its original scenario")
-    if any(getattr(item, "ontario_rental", None) and not item.sold for item in model.agents):
-        raise ValueError("Resume an active Ontario rental by replaying the original scenario")
-    pools = [policy.foreign_cash_pool for policy in model.ontario_taxpayers.values()]
-    if any(pool is not None and pool.realized.get(model.year) for pool in pools):
-        raise ValueError("Replay USD realizations in the opening tax year before using an extracted snapshot")
     return _Extractor(model).run()
 
 

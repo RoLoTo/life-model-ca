@@ -316,6 +316,15 @@ class LongTermCare(LifeModelAgent):
             claim = policy.file_claim(claimable, "Long-term care", charge_loss=False)
             if claim is not None:
                 payout += claim.payout_amount
+                remaining = claim.payout_amount
+                for i, (number, charged) in enumerate(months):
+                    if number <= policy.elimination_months:
+                        continue
+                    used = min(charged, remaining)
+                    months[i] = (number, charged - used)
+                    remaining -= used
+                    if remaining <= 0:
+                        break
         self.stat_medical_costs = max(0.0, self.stat_medical_costs - payout)
 
     def settle_at_death(self) -> None:

@@ -474,6 +474,11 @@ class _Builder:
             estimated_payments=_estimated_payments(p.estimated_payments),
             unpaid_bills_debt=p.unpaid_bills_debt,
         )
+        if p.opening_assessed_tax or p.opening_tax_refund:
+            if self.spec.meta.ontario_settings_for(p.id, sole_person=len(self.spec.people) == 1) is not None:
+                raise ValueError("Use dated Ontario opening balances for this taxpayer")
+            person.taxes_owed = p.opening_assessed_tax
+            person.tax_refund_due = p.opening_tax_refund
         person.spec_id = p.id
         self.built.people[p.id] = person
         return person
@@ -663,14 +668,31 @@ class _Builder:
         if kind == "private_share_issuance":
             from ..account.private_options import PendingPrivateShares
 
-            return PendingPrivateShares(
+            recognition = account.recognition
+            pending = PendingPrivateShares(
                 person,
                 holding=self.built.items[account.holding],
                 name=account.name,
                 quantity=account.quantity,
                 cad_basis=account.cad_basis,
                 available_on=account.available_on,
+                opening=recognition is None,
+                register_on_open=recognition is None,
             )
+            if recognition is not None:
+                from ..account.private_options import FundedOption
+                from ..tax.canadian_equity import OptionExercise
+
+                pending.balance = float(recognition.balance)
+                fields = recognition.model_dump(exclude={"balance", "strike_cost", "benefit", "deduction"})
+                pending.funded_option = FundedOption(
+                    **fields, purchase=OptionExercise(
+                        account.quantity, recognition.strike_cost, recognition.benefit,
+                        account.cad_basis, recognition.deduction,
+                    ),
+                )
+                person.model.ledger.post_opening(pending, pending.balance)
+            return pending
         if kind == "share_sale_receivable":
             from ..account.private_shares import ShareSaleReceivable
 
@@ -795,6 +817,10 @@ class _Builder:
                 convert_at_maturity=account.convert_at_maturity if kind == "rrsp" else False,
                 established_rrif_year=account.established_year if kind == "rrif" else None,
                 minimum_age_birth=account.minimum_age_birth if kind == "rrif" else None,
+                opening_rrif_year=(
+                    (account.opening_year.minimum, account.opening_year.minimum_paid, account.opening_year.total_withdrawals)
+                    if kind == "rrif" and account.opening_year is not None else None
+                ),
                 room=room,
             )
         if kind == "tfsa":
@@ -1094,7 +1120,7 @@ class _Builder:
             insurance_annual=e.insurance_annual,
             insurance_growth_pct=_growth(e.insurance_growth_pct),
         )
-        return Home(
+        built_home = Home(
             owner=person,
             name=home.name,
             purchase_price=home.purchase_price,
@@ -1111,6 +1137,19 @@ class _Builder:
             closing_cost_percent=home.closing_cost_pct,
             cash_only=cash_only,
         )
+
+        if home.ontario_rental is not None:
+            from ..canada.rental_property import OntarioRental
+
+            rental = home.ontario_rental
+            opening = date(self.model.start_year, self.model.start_month, 1)
+            if rental.started_on.day != 1 or rental.started_on >= opening or built_home.pmi or any(expenses.year_lines().values()):
+                raise ValueError("An opening Ontario rental requires an earlier conversion and separate rental costs")
+            built_home.ontario_rental = OntarioRental(**rental.model_dump())
+            built_home._appreciation_anchor = home.appreciation_anchor
+        elif home.appreciation_anchor is not None:
+            built_home._appreciation_anchor = home.appreciation_anchor
+        return built_home
 
     def build_rental(self, person, rental: s.Rental):
         from ..housing.apartment import Apartment
@@ -1381,11 +1420,20 @@ class _Builder:
         corp.dividend_refunds = {
             year: DividendRefund(facts.amount, facts.due) for year, facts in spec.dividend_refunds.items()
         }
-        if spec.investments is not None:
-            investment = spec.investments
-            corp.investments = CorporateInterestAccount(
+        corp.investments_as_list = isinstance(spec.investments, list)
+        investments = spec.investments if corp.investments_as_list else (
+            [] if spec.investments is None else [spec.investments]
+        )
+        ids = [investment.id for investment in investments]
+        if corp.investments_as_list and (None in ids or len(ids) != len(set(ids))):
+            raise ValueError("Corporate investment collections require unique ids")
+        for investment in investments:
+            account = CorporateInterestAccount(
                 corp, balance=investment.balance, annual_yield_pct=investment.annual_yield_pct
             )
+            account.spec_id = investment.id
+        if len(corp.interest_accounts) == 1:
+            corp.investments = corp.interest_accounts[0]
         self.built.items[spec.id] = corp
         return corp
 
@@ -1400,6 +1448,11 @@ class _Builder:
         people = spec.people
         for p in people:
             self.build_person(p)
+        for p in people:
+            if p.estate_beneficiary is not None:
+                if p.estate_beneficiary == p.id or p.estate_beneficiary not in self.built.people:
+                    raise ValueError("An estate beneficiary must be another configured person")
+                self.person(p.id).estate_beneficiary = self.person(p.estate_beneficiary)
 
         def each(collection: str, select=lambda item: True):
             for p in people:
@@ -1517,8 +1570,11 @@ class _Builder:
             if item.kind == "private_options":
                 if agent.remaining and item.expires_on.year <= self.model.end_year:
                     grants_and_issues.append((agent.expiry_event(), False))
-            elif item.available_on.year <= self.model.end_year:
-                grants_and_issues.append((agent.issuance_event(), True))
+            else:
+                if agent.unrecognized_option and agent.funded_option.tax_on.year <= self.model.end_year:
+                    grants_and_issues.append((agent.recognition_event(), True))
+                if item.available_on.year <= self.model.end_year:
+                    grants_and_issues.append((agent.issuance_event(), True))
 
         corporations = [self.build_corporation(item) for item in spec.corporations]
         corporate_obligations = [
@@ -1534,9 +1590,9 @@ class _Builder:
             if item.due.year <= self.model.end_year
         )
         corporate_obligations.extend(
-            corporation.investments.interest_event(fiscal_year_end(year, month))
+            investment.interest_event(fiscal_year_end(year, month))
             for corporation in corporations
-            if corporation.investments is not None
+            for investment in corporation.interest_accounts
             for year in range(self.model.start_year, self.model.end_year + 1)
             for month in range(self.model.start_month if year == self.model.start_year else 1, 13)
         )
@@ -1575,7 +1631,9 @@ class _Builder:
             schedule = self.event_schedule()
             for event in life_events:
                 schedule.add(event)
-            for event, before_same_day in grants_and_issues:
+            for event, before_same_day in sorted(
+                grants_and_issues, key=lambda item: -getattr(item[0], "same_day_priority", 0)
+            ):
                 schedule.add(event, before_same_day=before_same_day)
         for p, i, item in each("accounts", lambda a: a.kind == "share_sale_receivable"):
             receipt = self.built.items[item.id or f"{p.id}.accounts[{i}]"]
@@ -1668,6 +1726,11 @@ def _populate(model: LifeModel, spec: s.HouseholdSpec) -> BuiltHousehold:
                 year: (item.balance, item.settles_on) for year, item in settings.opening_balances.items()
             },
             opening_allocation_marginal_rate=settings.opening_allocation_marginal_rate,
+            opening_activity=settings.opening_activity,
+            inherited_tax_balances=settings.inherited_tax_balances,
+            opening_fx_realized=settings.opening_fx_realized,
+            rrif_split_fraction=settings.rrif_split_fraction,
+            spouse_rollover_at_death=settings.spouse_rollover_at_death,
             opening_amt_carryforwards=dict(settings.opening_amt_carryforwards),
         )
     return built

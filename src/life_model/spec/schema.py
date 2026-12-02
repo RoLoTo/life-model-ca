@@ -136,6 +136,11 @@ class OpeningOntarioTaxBalance(SpecModel):
     settles_on: date = spec_field(description="Scheduled date for the cash payment or refund.")
 
 
+class OpeningEstateTaxBalance(OpeningOntarioTaxBalance):
+    tax_year: Year
+    estate: str
+
+
 class OntarioTaxIndexation(SpecModel):
     """A pinned published rate vintage and assumed annual tax and payroll indexation rates."""
 
@@ -151,6 +156,116 @@ class OntarioTaxIndexation(SpecModel):
         le=100,
         unit="percent",
     )
+
+
+class OntarioReportedEmployment(SpecModel):
+    """Employment already paid, with deductible CPP and EI amounts reconciled to the owner's limits."""
+
+    salary: CashAmount = spec_field(description="Taxable employment income.", unit="CAD")
+    base_cpp: CashAmount = spec_field(description="Base CPP eligible for the non-refundable credit.", unit="CAD")
+    enhanced_cpp: CashAmount = spec_field(description="Enhanced CPP and CPP2 deductible from net income.", unit="CAD")
+    ei: CashAmount = spec_field(description="Employment insurance premiums eligible for the credit.", unit="CAD")
+    withheld: CashAmount = spec_field(description="Income tax withheld.", unit="CAD")
+
+
+class OntarioReportedEI(SpecModel):
+    """Taxable Employment Insurance benefits reported for this owner."""
+
+    taxable: CashAmount = spec_field(description="Taxable EI benefits, including any special benefits.", unit="CAD")
+    withheld: CashAmount = spec_field(description="Income tax withheld on EI benefits.", unit="CAD")
+    repayable_regular: CashAmount = spec_field(
+        description="Regular benefits subject to the repayment test. Enter zero for exempt benefits.", unit="CAD"
+    )
+
+    @model_validator(mode="after")
+    def check_regular(self) -> "OntarioReportedEI":
+        if self.repayable_regular > self.taxable:
+            raise ValueError("Regular benefits subject to repayment must be part of taxable EI")
+        return self
+
+
+class OntarioReportedOption(SpecModel):
+    """Option tax amounts recorded after the exercise has been accounted for separately."""
+
+    benefit: CashAmount = spec_field(description="Taxable employment benefit on exercise.", unit="CAD")
+    deduction: CashAmount = spec_field(description="Applicable security option deduction.", unit="CAD")
+    withheld: CashAmount = spec_field(description="Income tax withheld on exercise, excluding CPP.", unit="CAD")
+
+    @model_validator(mode="after")
+    def check_deduction(self) -> "OntarioReportedOption":
+        if self.deduction > self.benefit:
+            raise ValueError("The option deduction cannot exceed the reported benefit")
+        return self
+
+
+class OntarioReportedStatement(SpecModel):
+    """Reported Ontario tax amounts whose cash effects are accounted for elsewhere."""
+
+    employment: OntarioReportedEmployment | None = spec_field(None, description="Employment statement amounts.")
+    ei_benefits: OntarioReportedEI | None = spec_field(None, description="Employment Insurance benefit amounts.")
+    option: OntarioReportedOption | None = spec_field(None, description="Security option benefit, deduction and tax.")
+    taxable_interest: CashAmount = spec_field(
+        Decimal(0), description="Additional reported taxable interest.", unit="CAD"
+    )
+    cpp_overpayment: CashAmount = spec_field(
+        Decimal(0), description="Assessed or scenario CPP overpayment credit, determined separately.", unit="CAD"
+    )
+    noneligible_dividends: CashAmount = spec_field(
+        Decimal(0), description="Actual non-eligible Canadian dividends already accounted for in cash.", unit="CAD"
+    )
+
+    cpp_retirement: CashAmount = spec_field(
+        Decimal(0), description="Gross CPP retirement already received.", unit="CAD"
+    )
+    oas_benefits: CashAmount = spec_field(Decimal(0), description="Gross OAS already received.", unit="CAD")
+    pension_withheld: CashAmount = spec_field(
+        Decimal(0), description="Income tax and recovery withheld on those reported public pensions.", unit="CAD"
+    )
+
+class OpeningOptionExercise(SpecModel):
+    quantity: int = Field(gt=0)
+    strike_cost: CashAmount
+    benefit: CashAmount
+    basis_added: CashAmount
+    deduction: CashAmount
+
+
+class OpeningShareDisposition(SpecModel):
+    quantity: int = Field(gt=0)
+    proceeds: CashAmount
+    fees: CashAmount
+    basis_disposed: CashAmount
+
+
+class OpeningIncomeEntry(SpecModel):
+    income_type: str
+    amount: float
+    fica_wages: NonNegativeMoney = 0
+    gross: NonNegativeMoney = 0
+    source: str | None = None
+    month: int | None = Field(default=None, ge=1, le=12)
+
+
+class OpeningOntarioActivity(SpecModel):
+    employment: dict[str, OntarioReportedEmployment] = Field(default_factory=dict)
+    statements: dict[str, OntarioReportedStatement] = Field(default_factory=dict)
+    exercises: dict[str, tuple[OpeningOptionExercise, CashAmount, CashAmount]] = Field(default_factory=dict)
+    dispositions: dict[str, OpeningShareDisposition] = Field(default_factory=dict)
+    dividends: dict[str, CashAmount] = Field(default_factory=dict)
+    rentals: dict[str, tuple[CashAmount, CashAmount, CashAmount]] = Field(default_factory=dict)
+    rental_sales: dict[str, Decimal] = Field(default_factory=dict)
+    pensions: dict[str, tuple[Literal["cpp", "oas"], CashAmount, CashAmount]] = Field(default_factory=dict)
+    donations: dict[str, CashAmount] = Field(default_factory=dict)
+    income_entries: list[OpeningIncomeEntry] = Field(default_factory=list)
+    rrsp_deduction: CashAmount = Decimal(0)
+    tax_withheld: NonNegativeMoney = 0.0
+    rrif_tax_withheld: NonNegativeMoney = 0.0
+
+    @model_validator(mode="after")
+    def check_withholding(self):
+        if self.rrif_tax_withheld > self.tax_withheld:
+            raise ValueError("Opening RRIF tax withheld must be part of opening total tax withheld")
+        return self
 
 
 class OntarioRetirementTax(SpecModel):
@@ -185,6 +300,21 @@ class OntarioRetirementTax(SpecModel):
 
     opening_balances: dict[Year, OpeningOntarioTaxBalance] = spec_field(
         default_factory=dict, description="Outstanding prior-year personal tax balances keyed by tax year."
+    )
+    rrif_split_fraction: Annotated[Decimal, Field(ge=0, le=Decimal(".5"))] = spec_field(
+        Decimal(0), description="Joint pension split election for eligible ordinary RRIF payments, between living spouses."
+    )
+    spouse_rollover_at_death: bool = spec_field(
+        False, description="Assume eligible property rolls to the surviving spouse and qualifying registered designations are in place."
+    )
+    inherited_tax_balances: list[OpeningEstateTaxBalance] = spec_field(
+        default_factory=list, description="Outstanding final or prior returns the owner pays for an inherited estate."
+    )
+    opening_activity: OpeningOntarioActivity | None = spec_field(
+        None, description="Income and tax already booked before the opening month, with cash already reflected in balances."
+    )
+    opening_fx_realized: Decimal = spec_field(
+        Decimal(0), description="Net CAD foreign-cash gain or loss realized in the opening year before simulation."
     )
     opening_allocation_marginal_rate: float | None = spec_field(
         None,
@@ -1016,6 +1146,21 @@ class PrivateOptionAccount(SpecModel):
         return self
 
 
+class FundedOptionRecognition(SpecModel):
+    funded_on: date
+    tax_on: date
+    balance: CashAmount
+    strike_cost: CashAmount
+    benefit: CashAmount
+    deduction: CashAmount
+    cash_paid: CashAmount
+    cash_currency: Literal["CAD", "USD"]
+    income_tax_withheld: CashAmount
+    payroll_withheld: CashAmount
+    reported_withholding: CashAmount
+    reported_payroll: CashAmount
+
+
 class PrivateShareIssuanceAccount(SpecModel):
     """Paid-for shares from an earlier exercise that are awaiting release for sale."""
 
@@ -1030,6 +1175,20 @@ class PrivateShareIssuanceAccount(SpecModel):
         description="Share of the CAD pooled cost base assigned to this opening position.", unit="CAD"
     )
     available_on: date = spec_field(description="Date those shares become available for sale.")
+    recognition: FundedOptionRecognition | None = spec_field(
+        None, description="Booked cash and future income recognition for an already funded exercise."
+    )
+
+    @model_validator(mode="after")
+    def check_recognition(self):
+        r = self.recognition
+        if r is not None and (
+            not r.funded_on < r.tax_on <= self.available_on
+            or r.strike_cost + r.benefit != self.cad_basis
+            or r.deduction > r.benefit
+        ):
+            raise ValueError("Funded option dates and tax basis must reconcile")
+        return self
 
 
 class ShareSaleReceivableAccount(SpecModel):
@@ -1821,7 +1980,16 @@ class RRSP(CanadianRegisteredBalance):
     convert_at_maturity: bool = spec_field(description="Elect direct RRSP-to-RRIF transfer at maturity.")
 
 
+class OpeningRRIFYear(SpecModel):
+    minimum: CashAmount
+    minimum_paid: CashAmount
+    total_withdrawals: CashAmount
+
+
 class RRIF(CanadianRegisteredBalance):
+    opening_year: OpeningRRIFYear | None = spec_field(
+        None, description="This year's calculated minimum and withdrawals already posted before opening."
+    )
     kind: Literal["rrif"]
     owner_birth: date = spec_field(description="Full birth date of the annuitant.")
     established_year: Year = spec_field(description="Calendar year the RRIF was established.", unit="year")
@@ -2442,6 +2610,14 @@ class HomeExpenses(SpecModel):
     )
 
 
+class OntarioRentalState(SpecModel):
+    started_on: date
+    rent_monthly: CashAmount = spec_field(description="Gross rent at conversion.", unit="CAD/month")
+    operating_cost_monthly: CashAmount = spec_field(description="Operating costs at conversion.", unit="CAD/month")
+    eligible_interest_fraction: Annotated[Decimal, Field(ge=0, le=1)]
+    annual_index_pct: Decimal = spec_field(Decimal(0), description="Annual indexation.", unit="percent", ge=0)
+
+
 class Home(SpecModel):
     """An owned home (optionally with a mortgage)."""
 
@@ -2449,6 +2625,12 @@ class Home(SpecModel):
 
     kind: Literal["home"]
     id: Identifier | None = _id_field("home")
+    ontario_rental: OntarioRentalState | None = spec_field(
+        None, description="Terms and indexation base date of a previously converted Ontario rental."
+    )
+    appreciation_anchor: date | None = spec_field(
+        None, description="Date of the last intra-year property valuation for year-end growth."
+    )
     name: str = spec_field("Home", description="Name of the house.", core="Home.name")
     purchase_price: NonNegativeMoney = spec_field(
         description="Purchase price (the original value PMI is measured against; the market value and cost basis "
@@ -3449,6 +3631,15 @@ class Person(SpecModel):
     accounts: list[Account] = spec_field(default_factory=list, description="Accounts, discriminated by 'kind'.")
     rrsp_room: CanadianRRSPRoom | None = spec_field(None, description="Shared room for dated RRSP contributions.")
     tfsa_room: CanadianTFSARoom | None = spec_field(None, description="One shared contribution room for this owner.")
+    estate_beneficiary: Identifier | None = spec_field(
+        None, description="Recipient of the residual estate and payer of its outstanding obligations."
+    )
+    opening_assessed_tax: NonNegativeMoney = spec_field(
+        0.0, description="Opening U.S. return balance due at the April settlement.", unit="USD"
+    )
+    opening_tax_refund: NonNegativeMoney = spec_field(
+        0.0, description="Opening U.S. return refund expected at the April settlement.", unit="USD"
+    )
     unpaid_bills_debt: NonNegativeMoney = spec_field(
         0.0,
         description="Opening balance of unpaid bills carried into the first month's settlement.",
@@ -3564,6 +3755,8 @@ class CorporateInterestAccountSpec(SpecModel):
 
     CORE_CLASS = "CorporateInterestAccount"
 
+    id: Identifier | None = _id_field("corporate investment")
+
     balance: CashAmount = spec_field(description="Opening invested balance.", unit="CAD")
     annual_yield_pct: Decimal = spec_field(
         description="Nominal annual interest rate. Interest credits monthly.", ge=0, unit="percent"
@@ -3588,8 +3781,8 @@ class CorporationSpec(SpecModel):
     shortfall_dividends_from: date | None = spec_field(
         None, description="First date when the corporate_dividend withdrawal step can use this corporation."
     )
-    investments: CorporateInterestAccountSpec | None = spec_field(
-        None, description="Corporate interest-bearing balance and its scenario yield."
+    investments: CorporateInterestAccountSpec | list[CorporateInterestAccountSpec] | None = spec_field(
+        None, description="Corporate interest-bearing balances, each with its scenario yield."
     )
     investment_interest_ytd: CashAmount = spec_field(
         Decimal(0), description="Domestic interest already earned in the opening fiscal year.", unit="CAD"
@@ -3952,6 +4145,7 @@ class CorporateInvestmentTransferEvent(CorporateEvent):
     """Move money between the corporation's operating cash and interest-bearing account."""
 
     action: Literal["corporate_investment_transfer"]
+    investment: Identifier | None = spec_field(None, description="Investment id within this corporation.")
     amount: Decimal | None = spec_field(
         None, description="CAD invested (positive) or withdrawn (negative).", decimal_places=2, unit="CAD"
     )
@@ -4173,71 +4367,11 @@ class SellPrivateSharesEvent(EventBase):
         return self
 
 
-class OntarioReportedEmployment(SpecModel):
-    """Employment already paid, with deductible CPP and EI amounts reconciled to the owner's limits."""
-
-    salary: CashAmount = spec_field(description="Taxable employment income.", unit="CAD")
-    base_cpp: CashAmount = spec_field(description="Base CPP eligible for the non-refundable credit.", unit="CAD")
-    enhanced_cpp: CashAmount = spec_field(description="Enhanced CPP and CPP2 deductible from net income.", unit="CAD")
-    ei: CashAmount = spec_field(description="Employment insurance premiums eligible for the credit.", unit="CAD")
-    withheld: CashAmount = spec_field(description="Income tax withheld.", unit="CAD")
-
-
-class OntarioReportedEI(SpecModel):
-    """Taxable Employment Insurance benefits reported for this owner."""
-
-    taxable: CashAmount = spec_field(description="Taxable EI benefits, including any special benefits.", unit="CAD")
-    withheld: CashAmount = spec_field(description="Income tax withheld on EI benefits.", unit="CAD")
-    repayable_regular: CashAmount = spec_field(
-        description="Regular benefits subject to the repayment test. Enter zero for exempt benefits.", unit="CAD"
-    )
-
-    @model_validator(mode="after")
-    def check_regular(self) -> "OntarioReportedEI":
-        if self.repayable_regular > self.taxable:
-            raise ValueError("Regular benefits subject to repayment must be part of taxable EI")
-        return self
-
-
-class OntarioReportedOption(SpecModel):
-    """Option tax amounts recorded after the exercise has been accounted for separately."""
-
-    benefit: CashAmount = spec_field(description="Taxable employment benefit on exercise.", unit="CAD")
-    deduction: CashAmount = spec_field(description="Applicable security option deduction.", unit="CAD")
-    withheld: CashAmount = spec_field(description="Income tax withheld on exercise, excluding CPP.", unit="CAD")
-
-    @model_validator(mode="after")
-    def check_deduction(self) -> "OntarioReportedOption":
-        if self.deduction > self.benefit:
-            raise ValueError("The option deduction cannot exceed the reported benefit")
-        return self
-
-
-class OntarioTaxStatementEvent(EventBase):
-    """Record reported tax amounts whose cash effects are accounted for elsewhere."""
+class OntarioTaxStatementEvent(EventBase, OntarioReportedStatement):
+    """Book a reported tax statement on its effective date."""
 
     action: Literal["ontario_tax_statement"]
     id: Identifier = spec_field(description="Unique id of the reported tax facts.")
-    employment: OntarioReportedEmployment | None = spec_field(None, description="Employment statement amounts.")
-    ei_benefits: OntarioReportedEI | None = spec_field(None, description="Employment Insurance benefit amounts.")
-    option: OntarioReportedOption | None = spec_field(None, description="Security option benefit, deduction and tax.")
-    taxable_interest: CashAmount = spec_field(
-        Decimal(0), description="Additional reported taxable interest.", unit="CAD"
-    )
-    cpp_overpayment: CashAmount = spec_field(
-        Decimal(0), description="Assessed or scenario CPP overpayment credit, determined separately.", unit="CAD"
-    )
-    noneligible_dividends: CashAmount = spec_field(
-        Decimal(0), description="Actual non-eligible Canadian dividends already accounted for in cash.", unit="CAD"
-    )
-
-    cpp_retirement: CashAmount = spec_field(
-        Decimal(0), description="Gross CPP retirement already received.", unit="CAD"
-    )
-    oas_benefits: CashAmount = spec_field(Decimal(0), description="Gross OAS already received.", unit="CAD")
-    pension_withheld: CashAmount = spec_field(
-        Decimal(0), description="Income tax and recovery withheld on those reported public pensions.", unit="CAD"
-    )
 
     @model_validator(mode="after")
     def check_statement(self) -> "OntarioTaxStatementEvent":

@@ -3,13 +3,14 @@
 # Use of this source code is governed by an MIT license:
 # https://github.com/sw23/life-model/blob/main/LICENSE
 from enum import Enum
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
+from ..base_classes import Benefit
 from ..config.financial_config import resolve_financial_config as _fin
 from ..deprecated_names import deprecated_arguments
 from ..economy import annual_to_monthly
 from ..ledger import FlowKind
-from ..model import Event, EventKind, LifeModel, LifeModelAgent
+from ..model import Event, EventKind
 from ..people.mortality import get_chance_of_mortality
 from ..people.person import GenderAtBirth, Person
 from ..tax.income import IncomeType
@@ -208,7 +209,7 @@ def calculate_annuity_factor(
     return annuity_factor
 
 
-class Annuity(LifeModelAgent):
+class Annuity(Benefit):
     """An annuity: an accumulation balance credited interest monthly, then (once annuitized) a
     reserve paying one monthly payout per month and credited interest monthly."""
 
@@ -304,8 +305,7 @@ class Annuity(LifeModelAgent):
         """
         person, initial_balance, interest_rate, monthly_payout = owner, balance, rate_pct, payout_monthly
         surrender_charge_rate, survivor_percent, cola_percent = surrender_charge_pct, survivor_pct, cola_pct
-        super().__init__(cast(LifeModel, person.model))
-        self.model: LifeModel = cast("LifeModel", self.model)
+        super().__init__(person, "Annuity")
         annuity_config = self.model.config.insurance.annuity
         # A VARIABLE contract with no stated rate is invested in the market: its accumulation
         # balance follows the economy's equity return (the configured rate still prices payouts).
@@ -421,6 +421,7 @@ class Annuity(LifeModelAgent):
                 remaining, FlowKind.FORFEIT, from_account=self, sink="insurer", cause=cause, agent=self.person
             )
         self.is_active = False
+        self.model.registries.benefits.unregister(self.person, self)
 
     @property
     def years_since_purchase(self) -> int:
@@ -574,25 +575,7 @@ class Annuity(LifeModelAgent):
 
         # Calculate monthly payout if not specified
         if self.monthly_payout is None:
-            # Use actuarial tables to calculate proper annuity payment
-            # Calculate annuity factor using mortality tables
-            annuity_factor = calculate_annuity_factor(
-                age=self.person.age,
-                interest_rate=self.interest_rate,
-                payout_type=self.payout_type,
-                period_certain_years=self.period_certain_years,
-                gender=gender,
-                config=self.model.config,
-                **joint_kwargs,
-            )
-
-            # Calculate monthly payment: balance divided by annuity factor
-            if annuity_factor > 0:
-                self.monthly_payout = self.balance / annuity_factor
-            else:
-                # Fallback to simple calculation if factor is zero
-                life_expectancy = calculate_life_expectancy(self.person.age, gender, self.model.config)
-                self.monthly_payout = self.balance / (life_expectancy * 12)
+            self.monthly_payout = self._priced_payment(self.balance, self.person.age, **joint_kwargs)
 
         # Set remaining period certain payments if applicable
         if self.payout_type == AnnuityPayoutType.LIFE_WITH_PERIOD_CERTAIN:
@@ -624,6 +607,77 @@ class Annuity(LifeModelAgent):
             )
         )
         return True
+
+    def _priced_payment(self, balance: float, age: int, **joint_kwargs) -> float:
+        gender = getattr(self.person, "gender", None)
+        factor = calculate_annuity_factor(
+            age=age,
+            interest_rate=self.interest_rate,
+            payout_type=self.payout_type,
+            period_certain_years=self.period_certain_years,
+            gender=gender,
+            config=self.model.config,
+            **joint_kwargs,
+        )
+        if factor <= 0:
+            factor = 12 * calculate_life_expectancy(age, gender, self.model.config)
+        return balance / factor
+
+    def is_eligible(self) -> bool:
+        return self.is_active and (self.is_annuitized or self.is_payout_eligible)
+
+    def get_annual_benefit(self) -> float:
+        rate = self.survivor_percent / 100 if self.survivor_phase else 1.0
+        return 12 * (self.monthly_payout or 0.0) * rate if self.is_annuitized and self.is_active else 0.0
+
+    def forecast_recurring_cash(self, when) -> float:
+        if not self.is_active or not self.owner_alive_in(when):
+            return 0.0
+        start = (self.model.year, self.model.month)
+        target = when.year, when.month
+        begins = start if self.is_annuitized else (
+            self.owner.get_period_at_age(self.payout_start_age) if self.payout_start_age is not None else None
+        )
+        if begins is None or begins > target or target <= start:
+            return 0.0
+        monthly = self.monthly_payout
+        reserve = self.annuitized_reserve if self.is_annuitized else self.balance
+        period_certain = self.remaining_period_certain_payments
+        paying = self.is_annuitized
+        year, month = start
+        while (year, month) < target:
+            year, month = (year + 1, 1) if month == 12 else (year, month + 1)
+            if not paying and (year, month) < begins:
+                accumulation = (
+                    self.model.config.economy.equity_return if self.tracks_equity else self.interest_rate
+                )
+                reserve *= 1 + annual_to_monthly(accumulation) / 100
+                continue
+            if not paying:
+                paying = True
+                if monthly is None:
+                    joint_kwargs = {}
+                    if self.payout_type == AnnuityPayoutType.JOINT_AND_SURVIVOR:
+                        joint = self._joint_life()
+                        joint_kwargs = {
+                            "joint_age": year - joint.birth_year - (month < joint.birth_month),
+                            "joint_gender": joint.gender,
+                            "survivor_percent": self.survivor_percent,
+                        }
+                    age = year - self.owner.birth_year - (month < self.owner.birth_month)
+                    monthly = self._priced_payment(reserve, age, **joint_kwargs)
+            elif month == 1:
+                monthly *= 1 + self.cola_percent / 100
+            if self.annuitant_deceased and self.payout_type == AnnuityPayoutType.LIFE_WITH_PERIOD_CERTAIN:
+                if period_certain <= 0:
+                    return 0.0
+                period_certain -= 1
+            scheduled = monthly * (self.survivor_percent / 100 if self.survivor_phase else 1.0)
+            paid = scheduled if self.insurer_funded else min(scheduled, reserve)
+            if (year, month) == target:
+                return paid
+            reserve = (reserve - paid) * (1 + annual_to_monthly(self.interest_rate) / 100)
+        return 0.0
 
     def _expected_payout_months(self, gender: GenderAtBirth | None, **joint_kwargs) -> float:
         """Expected number of (full) monthly payouts, used for the exclusion ratio."""
@@ -685,9 +739,7 @@ class Annuity(LifeModelAgent):
 
         # Deposit the payout into the person's bank account.
         if self.insurer_funded:
-            self.person.receive_cash(
-                payout, source="insurer: annuity payout", kind=FlowKind.BENEFIT, cause="annuity payout"
-            )
+            self.receive_payment(payout, source="insurer: annuity payout", cause="annuity payout")
         else:
             self.person.receive_cash(
                 payout, source="annuity payout", kind=FlowKind.WITHDRAWAL, from_account=self, cause="annuity payout"

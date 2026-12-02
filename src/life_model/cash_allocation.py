@@ -115,7 +115,10 @@ def _liability_id(debt: Liability) -> str:
 
 def _resolve(person: Person, policy: CashAllocationPolicy):
     if policy.targets is None:
-        return [(CashAllocationTarget(id=_liability_id(debt)), debt) for debt in person.liabilities]
+        return [
+            (CashAllocationTarget(id=_liability_id(debt)), debt)
+            for debt in person.liabilities if debt.allocation_timings
+        ]
 
     from .people.person import Person
 
@@ -125,6 +128,7 @@ def _resolve(person: Person, policy: CashAllocationPolicy):
         for owner in model.agents_by_type.get(Person, ())
         if not owner.is_deceased
         for debt in owner.liabilities
+        if debt.allocation_timings
     }
     named.update(
         {account.spec_id: account for account in person.accounts if getattr(account, "spec_id", None)}

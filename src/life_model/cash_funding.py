@@ -1,5 +1,6 @@
 """Read-only estimates for replacing spendable cash through the withdrawal waterfall."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 
@@ -26,6 +27,28 @@ class FundingQuote:
     balance: float
     cost_pct: float
     cash_fraction: float = 1.0
+
+
+@dataclass(frozen=True)
+class WithdrawalBucket:
+    """One account balance eligible for a tax-sensitive waterfall draw."""
+
+    phase: int
+    balance: float
+    withdraw: Callable[[float], float]
+    cause: str
+    taxable_fraction: float = 0.0
+    penalty_rate: float = 0.0
+    withhold: bool = False
+
+    def quote(self, source: str, growth: float, rates: FundingRates) -> FundingQuote:
+        return FundingQuote(
+            source, self.balance,
+            rates.deferred_cost(
+                growth, taxable_fraction=self.taxable_fraction,
+                penalty=self.penalty_rate * self.taxable_fraction,
+            ),
+        )
 
 
 class CashFundingSource:

@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from ..people.person import Person
 
 
-class Liability(LifeModelAgent, ABC):
+class Liability(ABC):
     """A debt with a booked balance and cash-funded optional prepayments."""
 
     yearly_interest_rate: float
@@ -27,6 +27,8 @@ class Liability(LifeModelAgent, ABC):
     _prepayment_cause = "debt prepayment"
     allocation_timings = ("month_end",)
     bill_order = 0
+    contracted = False
+    reserved_as_tax = False
 
     @property
     def person(self) -> "Person | None":
@@ -42,11 +44,6 @@ class Liability(LifeModelAgent, ABC):
         self._borrower = owner
         if owner is not None:
             owner.model.registries.liabilities.register(owner, self)
-
-    def remove(self):
-        if self.person is not None:
-            self.person.model.registries.liabilities.unregister(self.person, self)
-        super().remove()
 
     @property
     @abstractmethod
@@ -156,3 +153,93 @@ class Liability(LifeModelAgent, ABC):
     def _clear_after_sale(self) -> None:
         """Close the balance and any credit facility when collateral is sold."""
         raise NotImplementedError
+
+
+class ContractedLiability(Liability, LifeModelAgent):
+    """A lender account serviced by the model's regular debt billing pass."""
+
+    contracted = True
+
+    def remove(self):
+        if self.person is not None:
+            self.model.registries.liabilities.unregister(self.person, self)
+        super().remove()
+
+
+class SettlementLiability(Liability):
+    """An obligation carried by its owner and cleared by household settlement."""
+
+    yearly_interest_rate = 0.0
+    allocation_timings = ()
+
+    def __init__(self, person: "Person", balance: float = 0.0):
+        self.model = person.model
+        self.person = person
+        self.amount = balance
+
+    @property
+    def balance(self) -> float:
+        return self.amount
+
+    def prepay_capacity(self, when: date) -> float:
+        return 0.0
+
+    def _apply_prepayment(self, target: float, undrawn: float, when: date) -> float:
+        return 0.0
+
+
+class CarriedBills(SettlementLiability):
+    spec_id = "unpaid_bills"
+    bill_order = -1
+
+    def __init__(self, person: "Person", balance: float):
+        super().__init__(person, balance)
+        self.deferred: tuple[int, float] | None = None
+
+    @property
+    def ledger_label(self) -> str:
+        from ..ledger import debt_label
+
+        return debt_label(self.person)
+
+    @property
+    def rate_pct(self) -> float:
+        return self.model.config.debt.effective_unpaid_balance_interest_rate
+
+    @property
+    def due_this_month(self) -> float:
+        from ..model import snap_money
+
+        deferred = self.deferred
+        if deferred and deferred[0] == self.model.period:
+            return max(0.0, snap_money(self.amount - deferred[1]))
+        return self.amount
+
+    def accrue(self, amount: float, *, defer: bool) -> None:
+        from ..model import snap_money
+
+        if defer:
+            self.deferred = (self.model.period, snap_money(self.amount - self.due_this_month + amount))
+        self.amount += amount
+
+    def service_month(self) -> float:
+        from ..model import snap_money
+
+        due = self.due_this_month
+        self.amount = snap_money(self.amount - due)
+        return due + due * (self.rate_pct / 100 / 12)
+
+
+class AssessedTax(SettlementLiability):
+    spec_id = "assessed_tax"
+    reserved_as_tax = True
+
+    @property
+    def ledger_label(self) -> str:
+        return f"TaxDue:{self.person.unique_id}"
+
+    def service_month(self) -> float:
+        """Quote the US April bill. Ontario assessment dates are set by the return policy."""
+        from ..tax.payments import SETTLEMENT_MONTH
+
+        return self.balance if self.model.month == SETTLEMENT_MONTH else 0.0

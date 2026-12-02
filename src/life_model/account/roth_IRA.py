@@ -6,7 +6,7 @@
 from dataclasses import dataclass
 
 from ..base_classes import TaxAdvantagedAccount, TaxTreatment
-from ..cash_funding import FundingQuote
+from ..cash_funding import WithdrawalBucket
 from ..deprecated_names import deprecated_arguments
 from ..limits import federal_retirement_age
 from ..people.person import Person
@@ -123,13 +123,23 @@ class RothIRA(TaxAdvantagedAccount):
     def _qualified(self) -> bool:
         return self.person.age_years_fractional >= federal_retirement_age(self.model.config)
 
+    def _withdraw_tax_free(self, amount: float) -> float:
+        return self.withdraw(min(amount, self.tax_free_withdrawable()))
+
+    def withdrawal_floor_balance(self, source: str) -> float:
+        return self.balance if source == "roth" else 0.0
+
+    def withdrawal_buckets(self, source: str):
+        if source not in ("roth_basis", "roth_earnings") or (source == "roth_basis" and self._qualified()):
+            return ()
+        return (WithdrawalBucket(
+            1, self.tax_free_withdrawable(), self._withdraw_tax_free, "tax-free Roth IRA withdrawal",
+        ),)
+
     def funding_quotes(self, when, rates):
-        source = (
-            "roth_basis"
-            if self.owner.age_years_fractional < federal_retirement_age(self.model.config)
-            else "roth_earnings"
-        )
-        return (FundingQuote(source, self.tax_free_withdrawable(), self.expected_growth_rate),)
+        source = "roth_earnings" if self._qualified() else "roth_basis"
+        return tuple(bucket.quote(source, self.expected_growth_rate, rates)
+                     for bucket in self.withdrawal_buckets(source))
 
     def withdraw(self, amount: float) -> float:
         """Withdraw in the Roth ordering: contributions, then conversions (oldest first), then earnings.

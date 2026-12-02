@@ -1,5 +1,6 @@
 """Connect the Ontario retirement-income tax rule to cash, dates and the native ledger."""
 
+from calendar import monthrange
 from dataclasses import asdict, dataclass, replace
 from datetime import date
 from decimal import Decimal
@@ -19,7 +20,7 @@ from .ontario import (
     taxable_eligible_dividends,
     taxable_noneligible_dividends,
 )
-from .ontario_statement import OntarioTaxStatement
+from .ontario_statement import EIBenefits, OntarioTaxStatement, OptionIncome
 from .payments import payments_of
 from .rrsp import check_deduction_date
 from .tax import TaxesDue
@@ -66,6 +67,7 @@ class OntarioTaxInputs:
     amt_carryforward_available: Decimal = _ZERO
     booked_interest: Decimal = _ZERO
     automatic_rrif_minimums: Decimal = _ZERO
+    death_year: bool = False
 
     def calculate(self, rrsp_deduction: Decimal) -> OntarioTax:
         return income_tax(
@@ -88,6 +90,7 @@ class OntarioTaxInputs:
             donations=self.donations,
             net_capital_gain=self.net_capital_gain,
             amt_carryforward_available=self.amt_carryforward_available,
+            death_year=self.death_year,
         )
 
 
@@ -137,10 +140,12 @@ class OntarioOpeningTax:
     settlement: date
     balance: Decimal
     amount_settled: Decimal = _ZERO
+    estate: str | None = None
 
     def to_record(self) -> dict:
         return {
             "year": self.tax_year,
+            **({"estate": self.estate} if self.estate is not None else {}),
             "settlement": self.settlement.isoformat(),
             "balance": str(money(self.balance)),
             "amount_settled": str(money(self.amount_settled)),
@@ -149,6 +154,39 @@ class OntarioOpeningTax:
 
 
 class OntarioRetirementPolicy:
+    ACTIVITY_BOOKS = (
+        "employment", "statements", "exercises", "dispositions", "dividends",
+        "rentals", "rental_sales", "pensions", "donations",
+    )
+
+    @staticmethod
+    def _reported_statement(values):
+        for key, cls in (("employment", EmploymentIncome), ("ei_benefits", EIBenefits), ("option", OptionIncome)):
+            if values.get(key) is not None:
+                values[key] = cls(**values[key])
+        return OntarioTaxStatement(**values)
+
+    def year_to_date(self, year: int) -> dict:
+        def wire(name, value):
+            if name == "exercises":
+                return asdict(value[0]), *value[1:]
+            if name in ("employment", "statements", "dispositions"):
+                return asdict(value)
+            return value
+
+        return {
+            **{
+                name: {key: wire(name, value) for (tax_year, key), value in getattr(self, name).items() if tax_year == year}
+                for name in self.ACTIVITY_BOOKS
+            },
+            "income_entries": [
+                {**asdict(entry), "income_type": entry.income_type.value} for entry in self.owner.income.entries
+            ],
+            "rrsp_deduction": self.rrsp_deductions.get(year, _ZERO),
+            "tax_withheld": payments_of(self.owner, year).withheld_total,
+            "rrif_tax_withheld": payments_of(self.owner, year).federal_by_employer.get("RRIF", 0.0),
+        }
+
     def __init__(
         self,
         model,
@@ -160,6 +198,11 @@ class OntarioRetirementPolicy:
         schedule=None,
         oas_recovery_thresholds: dict[int, Decimal] | None = None,
         opening_balances: dict[int, tuple[Decimal, date]] | None = None,
+        opening_activity=None,
+        inherited_tax_balances=(),
+        opening_fx_realized: Decimal = Decimal(0),
+        rrif_split_fraction: Decimal = Decimal(0),
+        spouse_rollover_at_death: bool = False,
         opening_allocation_marginal_rate: float | None = None,
         opening_amt_carryforwards: dict[int, Decimal] | None = None,
         indexation: tuple[int, Decimal] | None = None,
@@ -169,6 +212,11 @@ class OntarioRetirementPolicy:
     ):
         self.owner = owner
         self.settlement_dates = dict(settlement_dates)
+        self.rrif_split_fraction = rrif_split_fraction
+        self.spouse_rollover_at_death = spouse_rollover_at_death
+        self.estate_payer = None
+        self.death_capital_gain: dict[int, Decimal] = {}
+        self.death_period: tuple[int, int] | None = None
         self.oas_recovery_thresholds = dict(oas_recovery_thresholds or {})
         self.returns: dict[int, OntarioReturn] = {}
         self.opening_allocation_marginal_rate = opening_allocation_marginal_rate
@@ -176,6 +224,10 @@ class OntarioRetirementPolicy:
             year: OntarioOpeningTax(year, due, balance)
             for year, (balance, due) in sorted((opening_balances or {}).items())
         }
+        self.inherited_tax_balances = [
+            OntarioOpeningTax(entry.tax_year, entry.settles_on, entry.balance, estate=entry.estate)
+            for entry in inherited_tax_balances
+        ]
         self.opening_amt_carryforwards: dict[int, Decimal] = {}
         for origin_year, amount in sorted((opening_amt_carryforwards or {}).items()):
             val = money(D(str(amount)))
@@ -225,19 +277,54 @@ class OntarioRetirementPolicy:
             ontario_rates(self.freeze_after)
         for year in range(model.start_year, model.end_year + 1):
             ontario_rates(self.rate_year(year))
-        if owner.spouse is not None or owner.children or owner.qualifying_relatives:
-            raise ValueError("Ontario retirement tax currently supports a single resident without dependants")
+        if owner.children or owner.qualifying_relatives:
+            raise ValueError("Ontario retirement tax requires residents without dependants")
         for year in range(model.start_year, model.end_year + 1):
             if year not in self.settlement_dates or self.settlement_dates[year].year != year + 1:
                 raise ValueError(f"Provide a following-year tax cash settlement date for {year}")
         opening = date(model.start_year, model.start_month, 1)
+        if opening_activity is not None:
+            from .income import IncomeEntry
+            from .payments import payments_for
+
+            replacements = {
+                "employment": lambda value: EmploymentIncome(**value.model_dump()),
+                "statements": lambda value: self._reported_statement(value.model_dump()),
+                "exercises": lambda value: (OptionExercise(**value[0].model_dump()), *value[1:]),
+                "dispositions": lambda value: ShareDisposition(**value.model_dump()),
+            }
+            for name in self.ACTIVITY_BOOKS:
+                convert = replacements.get(name)
+                getattr(self, name).update(
+                    ((opening.year, key), convert(value) if convert is not None else value)
+                    for key, value in getattr(opening_activity, name).items()
+                )
+            for value in opening_activity.income_entries:
+                entry = value.model_dump()
+                entry["income_type"] = IncomeType(entry["income_type"])
+                owner.income.entries.append(IncomeEntry(**entry))
+            if opening_activity.rrsp_deduction:
+                self.rrsp_deductions[opening.year] = opening_activity.rrsp_deduction
+            if opening_activity.tax_withheld:
+                payments = payments_for(owner, opening.year)
+                payments.add_withholding("RRIF", federal=opening_activity.rrif_tax_withheld)
+                payments.add_withholding(
+                    "opening tax", federal=opening_activity.tax_withheld - opening_activity.rrif_tax_withheld
+                )
+        if opening_fx_realized:
+            if self.foreign_cash_pool is None:
+                raise ValueError("Opening FX gain or loss requires foreign cash tax tracking")
+            self.foreign_cash_pool.realized[opening.year] = opening_fx_realized
         if any(
             year >= model.start_year or entry.settlement < opening or money(entry.balance) != entry.balance
             for year, entry in self.opening_balances.items()
         ):
             raise ValueError("Opening tax must be a prior-year amount in cents with a future settlement")
-        owner.taxes_owed += float(sum(max(_ZERO, e.balance) for e in self.opening_balances.values()))
-        owner.tax_refund_due += float(sum(max(_ZERO, -e.balance) for e in self.opening_balances.values()))
+        if any(entry.tax_year > model.start_year or entry.settlement < opening for entry in self.inherited_tax_balances):
+            raise ValueError("Opening estate tax must have a past tax year and a future settlement")
+        balances = [*self.opening_balances.values(), *self.inherited_tax_balances]
+        owner.taxes_owed += float(sum(max(_ZERO, e.balance) for e in balances))
+        owner.tax_refund_due += float(sum(max(_ZERO, -e.balance) for e in balances))
         if owner in model.ontario_taxpayers:
             raise ValueError("Configure one Ontario return policy per taxpayer")
         model.ontario_taxpayers[owner] = self
@@ -245,6 +332,7 @@ class OntarioRetirementPolicy:
             model.income_tax_policy = self
         if schedule is None:
             schedule = LifeEvents(model)
+        self.schedule = schedule
         for entry in self.opening_balances.values():
             when = entry.settlement
             if when.year <= model.end_year:
@@ -254,15 +342,23 @@ class OntarioRetirementPolicy:
                         f"Opening Ontario tax settlement for {entry.tax_year}",
                         self.settle,
                         entry.tax_year,
+                        when,
                         month=when.month,
                         day=when.day,
                     )
                 )
+        for entry in self.inherited_tax_balances:
+            when = entry.settlement
+            if when.year <= model.end_year:
+                schedule.add(LifeEvent(
+                    when.year, f"Ontario tax settlement for estate of {entry.estate}", self.settle_balance, entry,
+                    month=when.month, day=when.day,
+                ))
         for year in range(model.start_year, model.end_year):
             when = self.settlement_dates[year]
             schedule.add(
                 LifeEvent(
-                    when.year, f"Ontario tax settlement for {year}", self.settle, year, month=when.month, day=when.day
+                    when.year, f"Ontario tax settlement for {year}", self.settle, year, when, month=when.month, day=when.day
                 )
             )
 
@@ -270,6 +366,13 @@ class OntarioRetirementPolicy:
         """All outstanding and settled return balances, including those imported at opening."""
         yield from self.opening_balances.values()
         yield from self.returns.values()
+        yield from self.inherited_tax_balances
+
+    def tax_obligations_for_owner(self):
+        yield from self.tax_settlements()
+        for policy in self.owner.model.ontario_taxpayers.values():
+            if policy.estate_payer is self.owner:
+                yield from policy.tax_settlements()
 
     def rate_year(self, year: int) -> int:
         return year if self.freeze_after is None else min(year, self.freeze_after)
@@ -412,6 +515,7 @@ class OntarioRetirementPolicy:
         benefits = [item.ei_benefits for item in statements if item.ei_benefits is not None]
         gains = sum((sale.gain for sale in sales), D(0))
         gains += sum((gain for (y, _), gain in self.rental_sales.items() if y == year), D(0))
+        gains += self.death_capital_gain.get(year, D(0))
         if year == self.owner.model.year:
             gains += self.brokerage_gains()
         fx_pool = self.foreign_cash_pool
@@ -646,12 +750,14 @@ class OntarioRetirementPolicy:
         return inputs.calculate(self.rrsp_deductions.get(self.owner.model.year, D(0)))
 
     def _tax_inputs(
-        self, unit, additional_income=0, additional_preferential=0, additional_short_term=0, *, facts=None
+        self, unit, additional_income=0, additional_preferential=0, additional_short_term=0, *,
+        facts=None, apply_split=True,
     ) -> OntarioTaxInputs:
         if unit.members != [self.owner] or additional_preferential or additional_short_term:
             raise ValueError("This Ontario policy requires one taxpayer and Canadian income facts")
         year = self.owner.model.year
-        age = self.owner.age_in(year)
+        death_year = self.death_period is not None and year == self.death_period[0]
+        age = self.owner.age if death_year else self.owner.age_in(year)
         gross = D(str(additional_income))
         eligible = booked_interest = automatic_rrif_minimums = D(0)
         for entry in self.owner.income.entries:
@@ -665,7 +771,7 @@ class OntarioRetirementPolicy:
                 # Included through working_income as Canadian eligible, non-eligible, or foreign dividends.
                 continue
             amount = D(str(entry.amount))
-            if entry.income_type == IncomeType.PRETAX_DISTRIBUTION and source.startswith(("RRSP ", "RRIF ")):
+            if entry.income_type == IncomeType.PRETAX_DISTRIBUTION and source.startswith(("RRSP ", "RRIF ", "registered deemed disposition")):
                 if source == "RRIF minimum":
                     automatic_rrif_minimums += amount
                 if age >= 65 and source.startswith("RRIF "):
@@ -687,7 +793,7 @@ class OntarioRetirementPolicy:
         gross += facts.get("reported_interest", D(0)) + facts.get("ei_benefits", D(0))
         gross += facts.get("rental_net_income", D(0)) + facts.get("foreign_dividends", D(0))
         other_net = gross + employment + facts["included_capital_gain"] - facts["enhanced_cpp"]
-        return OntarioTaxInputs(
+        inputs = OntarioTaxInputs(
             money(other_net),
             age,
             money(eligible),
@@ -708,7 +814,120 @@ class OntarioRetirementPolicy:
             amt_carryforward_available=self.available_amt_carryforward(year),
             booked_interest=booked_interest,
             automatic_rrif_minimums=automatic_rrif_minimums,
+            death_year=death_year,
         )
+
+        return self._split_pension(inputs) if apply_split else inputs
+
+    def _split_pension(self, inputs: OntarioTaxInputs) -> OntarioTaxInputs:
+        from ..people.tax_unit import TaxUnit
+
+        owner = self.owner
+        spouse = owner.spouse
+        policy = owner.model.ontario_taxpayers.get(spouse)
+        if not self.rrif_split_fraction and (policy is None or not policy.rrif_split_fraction):
+            return inputs
+        if policy is None or spouse.is_deceased or owner.is_deceased:
+            raise ValueError("RRIF pension splitting requires two living configured Ontario spouses")
+        if self.rrif_split_fraction and policy.rrif_split_fraction:
+            raise ValueError("Only one spouse may transfer pension income in a tax year")
+        if self.rrif_split_fraction:
+            amount = money(inputs.eligible_pension * self.rrif_split_fraction)
+            return replace(inputs, income=inputs.income - amount, eligible_pension=inputs.eligible_pension - amount)
+        other = policy._tax_inputs(TaxUnit.for_member(spouse), apply_split=False)
+        amount = money(other.eligible_pension * policy.rrif_split_fraction)
+        eligible = inputs.eligible_pension + (amount if inputs.age >= 65 else D(0))
+        return replace(inputs, income=inputs.income + amount, eligible_pension=eligible)
+
+    def prepare_final_return(self, inheritor, spouse) -> None:
+        """Book dispositions before transfer and assess after any death-month pension receipts."""
+        from ..account.bank import BankAccount
+        from ..account.brokerage import BrokerageAccount
+        from ..account.canadian import CanadianRetirementAccount, CanadianTFSA
+        from ..account.cash_reserve import CashReserve
+        owner = self.owner
+        model = owner.model
+        year, month = model.year, model.month
+        other_policy = model.ontario_taxpayers.get(spouse)
+        if self.rrif_split_fraction or (other_policy is not None and other_policy.rrif_split_fraction):
+            raise ValueError("The model's RRIF pension split does not cover a spouse's death year")
+        if inheritor not in model.ontario_taxpayers:
+            raise ValueError("An Ontario final return requires a surviving Ontario estate payer")
+        if owner.corporations or owner.trusts or model.registries.annuities.get_items(owner) or owner.homes or owner.private_option_grants:
+            raise ValueError("Ontario final returns currently cover bank, brokerage, cash reserves, RRSP, RRIF and TFSA")
+        accounts = list(owner.accounts)
+        for account in accounts:
+            if (
+                not isinstance(account, (BankAccount, BrokerageAccount, CashReserve, CanadianRetirementAccount, CanadianTFSA))
+                or getattr(account, "joint_owner", None) is not None
+                or owner._designated_beneficiary(account) is not None
+            ):
+                raise ValueError("The Ontario final return requires individually owned, supported residual accounts")
+        rollover = self.spouse_rollover_at_death and inheritor is spouse
+        if rollover:
+            self._prepare_registered_rollovers(inheritor, accounts)
+        else:
+            gain = sum((D(str(a.balance - a.cost_basis)) for a in accounts if isinstance(a, BrokerageAccount)), D(0))
+            if gain < 0:
+                raise ValueError("Use an external final return for death-year net capital loss relief")
+            self.death_capital_gain[year] = money(gain)
+            for account in accounts:
+                if isinstance(account, CanadianRetirementAccount):
+                    amount = account.withdraw(account.balance)
+                    owner.income.add(IncomeType.PRETAX_DISTRIBUTION, amount, source="registered deemed disposition")
+                    owner.receive_cash(amount, kind=FlowKind.INHERITANCE, from_account=account,
+                                       cause="registered plan proceeds on death")
+                    model.registries.canadian_deferred.unregister(owner, account)
+                    account.remove()
+                elif isinstance(account, CanadianTFSA):
+                    amount = account.withdraw(account.balance)
+                    owner.receive_cash(amount, kind=FlowKind.INHERITANCE, from_account=account, cause="TFSA value at death")
+                    model.registries.tfsas.unregister(owner, account)
+                    account.remove()
+        if month <= 10:
+            due = date(year + 1, 4, 30)
+        else:
+            # Mortality runs on the first of the month.
+            due = date(year + 1, month - 6, 1)
+        previous_due = self.settlement_dates[year]
+        self.settlement_dates[year] = due
+        self.estate_payer = inheritor
+        self.death_period = year, month
+        for policy in model.ontario_taxpayers.values():
+            if policy.estate_payer is owner:
+                policy.estate_payer = inheritor
+        self.schedule.add(LifeEvent(
+            year, f"Accrue Ontario final return for {year}", self.assess_final_return,
+            month=month, day=monthrange(year, month)[1], stage="post_step",
+        ))
+        if due != previous_due and due.year <= model.end_year:
+            self.schedule.add(LifeEvent(
+                due.year, f"Ontario final return settlement for {year}", self.settle, year, due, month=due.month, day=due.day,
+            ))
+
+    def assess_final_return(self) -> None:
+        from ..people.tax_unit import TaxUnit
+
+        result = self._draft_return(TaxUnit.for_member(self.owner))
+        self.returns[result.tax_year] = result
+        self._post_balance_change(D(0), result.balance, f"{result.tax_year} Ontario final return accrued")
+
+    @staticmethod
+    def _prepare_registered_rollovers(inheritor, accounts) -> None:
+        from ..account.canadian import CanadianRetirementAccount, CanadianTFSA
+        for account in accounts:
+            if isinstance(account, CanadianRetirementAccount):
+                if account.kind == "RRSP" and inheritor.age_in(inheritor.model.year) > 71:
+                    raise ValueError("A spouse past RRSP maturity needs an explicit eligible transfer destination")
+                account.owner_birth = date(inheritor.birth_year, inheritor.birth_month, 1)
+                if account.kind == "RRSP":
+                    account.minimum_age_birth = account.owner_birth
+                    account.room = next((a.room for a in inheritor.canadian_deferred if a.room is not None), None)
+            elif isinstance(account, CanadianTFSA):
+                room = next((a.room for a in inheritor.tfsas), None)
+                if room is None:
+                    raise ValueError("Configure the surviving TFSA successor's own contribution room")
+                account.room = room
 
     def __call__(self, unit, **additional) -> TaxesDue:
         tax = self.calculate(unit, **additional)
@@ -732,7 +951,16 @@ class OntarioRetirementPolicy:
         withheld += sum(amount for (y, _), (_, amount, _) in self.exercises.items() if y == year)
         withheld += sum(item.withheld for (y, _), item in self.statements.items() if y == year)
         withheld += sum(amount for (y, _), (_, _, amount) in self.pensions.items() if y == year)
+        other = owner.model.ontario_taxpayers.get(owner.spouse)
+        if self.rrif_split_fraction and owner.age_in(year) >= 65:
+            withheld -= self._split_withholding(year)
+        if other is not None and other.rrif_split_fraction and other.owner.age_in(year) >= 65:
+            withheld += other._split_withholding(year)
         return OntarioReturn(year, owner.name, self.settlement_dates[year], tax, money(withheld), facts, inputs)
+
+    def _split_withholding(self, year: int) -> Decimal:
+        withheld = payments_of(self.owner, year).federal_by_employer.get("RRIF", 0.0)
+        return money(D(str(withheld)) * self.rrif_split_fraction)
 
     def allocation_draft_return(self) -> OntarioReturn:
         """Read the current draft return as of this month's bills."""
@@ -853,7 +1081,7 @@ class OntarioRetirementPolicy:
     def cash_reserve_for_tax(self, *, draft: OntarioReturn | None = None) -> Decimal:
         """Payables to retain before making an optional principal payment from settled cash."""
         year = self.owner.model.year
-        outstanding = sum((max(_ZERO, entry.balance - entry.amount_settled) for entry in self.tax_settlements()), _ZERO)
+        outstanding = money(D(str(self.owner.assessed_tax.balance)))
         if year not in self.returns:
             draft = self.allocation_draft_return() if draft is None else draft
             outstanding += max(_ZERO, draft.balance)
@@ -872,7 +1100,7 @@ class OntarioRetirementPolicy:
     def _post_balance_change(self, before: Decimal, after: Decimal, cause: str) -> None:
         from ..people.tax_unit import tax_due_label, tax_refund_label
 
-        owner = self.owner
+        owner = self.estate_payer or self.owner
         due_change = float(max(D(0), after) - max(D(0), before))
         refund_change = float(max(D(0), -after) - max(D(0), -before))
         owner.taxes_owed += due_change
@@ -882,18 +1110,25 @@ class OntarioRetirementPolicy:
             refund_change, FlowKind.TAX, to_account=tax_refund_label(owner), source="CRA", cause=cause
         )
 
-    def settle(self, year: int) -> None:
+    def settle(self, year: int, scheduled_on: date | None = None) -> None:
+        result = self.opening_balances.get(year) or self.returns.get(year)
+        if result is not None and (scheduled_on is None or scheduled_on == result.settlement):
+            self.settle_balance(result)
+
+    def settle_balance(self, result) -> None:
         from ..people.tax_unit import TaxUnit, tax_due_label, tax_refund_label
 
-        owner = self.owner
-        result = self.opening_balances[year] if year in self.opening_balances else self.returns[year]
+        owner = self.estate_payer or self.owner
+        year = result.tax_year
+        estate = getattr(result, "estate", None) or (self.owner.name if self.estate_payer is not None else None)
+        reference = f"{year} Canadian income tax" + (f" for estate of {estate}" if estate is not None else "")
         outstanding = result.balance - result.amount_settled
         if outstanding > 0:
             remaining = TaxUnit.for_member(owner).pay_bills(
                 float(outstanding),
                 kind=FlowKind.TAX,
                 to_account=tax_due_label(owner),
-                cause=f"{year} Canadian income tax payment",
+                cause=f"{reference} payment",
                 dividend_on=result.settlement,
             )
             paid = outstanding - money(D(str(remaining)))
@@ -904,7 +1139,7 @@ class OntarioRetirementPolicy:
                 float(-outstanding),
                 kind=FlowKind.TAX,
                 from_account=tax_refund_label(owner),
-                cause=f"{year} Canadian income tax refund paid",
+                cause=f"{reference} refund paid",
             )
             owner.tax_refund_due += float(outstanding)
             result.amount_settled += outstanding

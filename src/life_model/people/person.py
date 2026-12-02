@@ -165,7 +165,9 @@ class Person(LifeModelAgent):
         self.tax_payments: dict = {}
         #: The balance due on a filed return, payable in April (a liability, ``TaxDue:<id>``), and a refund
         #: receivable in April (an asset, ``TaxRefund:<id>``).
-        self.taxes_owed = 0.0
+        from ..debt.liability import AssessedTax, CarriedBills
+
+        self.assessed_tax = AssessedTax(self)
         self.tax_refund_due = 0.0
         self.gender = gender
         self.mortality_mode = mortality_mode
@@ -186,12 +188,11 @@ class Person(LifeModelAgent):
         self._widowed_year: int | None = None
         # A spouse who died this year: their income so far this year is on this person's joint return.
         self.deceased_spouse_this_year: Person | None = None
-        self.debt = unpaid_bills_debt
+        self.carried_bills = CarriedBills(self, unpaid_bills_debt)
         #: Balances to keep in each ``withdrawal_order`` source; draws that may empty a source stop at them.
         self.withdrawal_floors: dict[str, float] = {}
         if self.debt:
             self.model.ledger.name_label(debt_label(self), f"{self.name}'s unpaid-bills debt")
-        self._deferred_debt: tuple[int, float] | None = None
         # Per-person income ledger: separates FICA wages from ordinary taxable income so that
         # payroll tax and income tax each see the correct base (see tax/income.py).
         self.income = IncomeLedger(clock=self._income_month)
@@ -511,7 +512,7 @@ class Person(LifeModelAgent):
 
         Use ``liabilities`` for the complete collection, including mortgages.
         """
-        return [debt for debt in self.liabilities if debt.housing_bill_asset is None]
+        return [debt for debt in self.liabilities if debt.contracted and debt.housing_bill_asset is None]
 
     @property
     def liabilities(self) -> list["Liability"]:
@@ -525,7 +526,7 @@ class Person(LifeModelAgent):
         Used for net-worth / debt statistics so registered debts are visible (not just the
         unpaid-bills ``debt`` carryover).
         """
-        return sum(debt.balance for debt in self.liabilities)
+        return sum(debt.balance for debt in self.liabilities if debt.contracted)
 
     @property
     def charitable_deductions(self) -> float:
@@ -912,12 +913,23 @@ class Person(LifeModelAgent):
     @property
     def debt_due_this_month(self) -> float:
         """Unpaid bills eligible for repayment in the current month's bills stage."""
-        deferred = self._deferred_debt
-        return (
-            max(0.0, snap_money(self.debt - deferred[1]))
-            if deferred and deferred[0] == self.model.period
-            else self.debt
-        )
+        return self.carried_bills.due_this_month
+
+    @property
+    def debt(self) -> float:
+        return self.carried_bills.balance
+
+    @debt.setter
+    def debt(self, value: float) -> None:
+        self.carried_bills.amount = value
+
+    @property
+    def taxes_owed(self) -> float:
+        return self.assessed_tax.balance
+
+    @taxes_owed.setter
+    def taxes_owed(self, value: float) -> None:
+        self.assessed_tax.amount = value
 
     def add_debt(
         self,
@@ -934,9 +946,7 @@ class Person(LifeModelAgent):
         bills stage can defer repayment of the new amount until next month."""
         if amount <= 0:
             return
-        if defer_until_next_month:
-            self._deferred_debt = (self.model.period, snap_money(self.debt - self.debt_due_this_month + amount))
-        self.debt += amount
+        self.carried_bills.accrue(amount, defer=defer_until_next_month)
         self.model.event_log.add(
             Event(EventKind.SHORTFALL_DEBT, person=self, amount=amount, cause=cause or "unpaid bills")
         )
@@ -1105,34 +1115,16 @@ class Person(LifeModelAgent):
         :meth:`_pretax_draw_sources`)."""
         return [(balance * fraction, penalty) for balance, fraction, penalty in self._pretax_draw_sources()]
 
-    def _pretax_draw_sources(self) -> list[tuple[float, float, float]]:
-        """``(balance, taxable_fraction, penalty_rate)`` for each pre-tax source, in draw order: pre-tax
-        401ks, after-tax 401k buckets (the earnings share is taxable), Traditional IRAs (pro rata to
-        basis; 10% before 59.5), then HSAs as non-medical distributions (20% before 65)."""
-        from ..account.traditional_IRA import ira_basis_ratio
+    def withdrawal_buckets(self, source: str):
+        return sorted(
+            ((account, bucket) for account in self.accounts for bucket in account.withdrawal_buckets(source)),
+            key=lambda entry: (entry[1].phase, entry[0].draw_order),
+        )
 
-        config = self.model.config
-        retirement_penalty = (
-            config.retirement.early_withdrawal_penalty_rate
-            if self.age_years_fractional < federal_retirement_age(config)
-            else 0.0
-        )
-        hsa_config = config.accounts.hsa
-        hsa_penalty = (
-            hsa_config.non_medical_penalty_rate
-            if self.age_years_fractional < hsa_config.non_medical_penalty_age
-            else 0.0
-        )
-        accounts = self.all_retirement_accounts
-        after_tax = sum(a.after_tax_balance for a in accounts)
-        after_tax_earnings = sum(a.after_tax_balance * a.after_tax_earnings_fraction for a in accounts)
-        return [
-            (sum(a.pretax_balance for a in accounts), 1.0, retirement_penalty),
-            (after_tax, after_tax_earnings / after_tax if after_tax > 0 else 0.0, retirement_penalty),
-            (sum(a.balance for a in self.traditional_iras), 1.0 - ira_basis_ratio(self), retirement_penalty),
-            (sum(a.balance for a in self.canadian_deferred), 1.0, 0.0),
-            (sum(a.balance for a in self.hsas), 1.0, hsa_penalty),
-        ]
+    def _pretax_draw_sources(self) -> list[tuple[float, float, float]]:
+        """Balance, taxable share and penalty rate for each bucket in execution order."""
+        return [(b.balance, b.taxable_fraction, b.penalty_rate * 100)
+                for _, b in self.withdrawal_buckets("pretax")]
 
     def prospective_penalty(self, amount: float) -> float:
         """Additional tax a settlement draw producing ``amount`` of taxable income would incur, walking
@@ -1149,40 +1141,36 @@ class Person(LifeModelAgent):
         return penalty
 
     def withdraw_from_pretax_accounts(self, amount: float, *, max_gross: float | None = None) -> float:
-        """Withdraw from pre-tax 401ks, then Traditional IRAs, then HSAs (non-medical), into the bank.
+        return self.draw_withdrawal_buckets("pretax", amount, max_reduction=max_gross)
 
-        This is the order the tax unit's settlement solver assumes when it sizes a pre-tax draw.
-        When ``max_gross`` is supplied, total gross withdrawals across pre-tax sources stay within it.
+    def draw_withdrawal_buckets(self, source: str, amount: float, *, max_reduction: float | None = None) -> float:
+        from itertools import groupby
 
-        Returns:
-            float: Amount actually withdrawn (net cash deposited to the bank).
-        """
-        cap = max(0.0, max_gross) if max_gross is not None else None
-        limit = amount if cap is None else min(amount, cap)
-        withdrawn = self.withdraw_from_pretax_401ks(limit)
-        if cap is not None:
-            cap = max(0.0, cap - withdrawn)
-        if amount - withdrawn > 0 and (cap is None or cap > 0):
-            take = amount - withdrawn if cap is None else min(amount - withdrawn, cap)
-            got = self.withdraw_from_after_tax_401ks(take)
-            withdrawn += got
-            if cap is not None:
-                cap = max(0.0, cap - got)
-        if amount - withdrawn > 0 and (cap is None or cap > 0):
-            take = amount - withdrawn if cap is None else min(amount - withdrawn, cap)
-            got = self.withdraw_from_traditional_iras(take)
-            withdrawn += got
-            if cap is not None:
-                cap = max(0.0, cap - got)
-        if amount - withdrawn > 0 and (cap is None or cap > 0):
-            before = sum(a.balance for a in self.canadian_deferred)
-            withdrawn += self.withdraw_from_canadian_deferred(amount - withdrawn, max_gross=cap)
-            if cap is not None:
-                cap = max(0.0, cap - (before - sum(a.balance for a in self.canadian_deferred)))
-        if amount - withdrawn > 0 and (cap is None or cap > 0):
-            take = amount - withdrawn if cap is None else min(amount - withdrawn, cap)
-            withdrawn += self.withdraw_from_hsas(take)
-        return withdrawn
+        raised = 0.0
+        buckets = self.withdrawal_buckets(source)
+        for withholding, group in groupby(buckets, key=lambda entry: entry[1].withhold):
+            entries = list(group)
+            left = amount - raised
+            if left <= 0 or (max_reduction is not None and max_reduction < 0.005):
+                break
+            if withholding:
+                before = sum(account.balance for account, _ in entries)
+                raised += self.withdraw_from_canadian_deferred(left, max_gross=max_reduction)
+                if max_reduction is not None:
+                    max_reduction = max(0.0, max_reduction - (before - sum(a.balance for a, _ in entries)))
+                continue
+            for account, bucket in entries:
+                left = amount - raised
+                if left <= 0 or (max_reduction is not None and max_reduction < 0.005):
+                    break
+                before = account.balance
+                raised += self._draw_to_bank(
+                    [(account, bucket.withdraw)], left, account.draw_kind, bucket.cause,
+                    max_reduction=max_reduction,
+                )
+                if max_reduction is not None:
+                    max_reduction = max(0.0, max_reduction - (before - account.balance))
+        return raised
 
     def early_withdrawal_penalty(self, amount: float) -> float:
         """Additional tax a pre-tax distribution of ``amount`` would incur at this person's age.
@@ -1690,6 +1678,10 @@ class Person(LifeModelAgent):
         """
         if self.is_deceased:
             return
+        policy = self.model.ontario_taxpayers.get(self)
+        if policy is not None:
+            survivor = self.spouse if self.spouse is not None and not self.spouse.is_deceased else None
+            policy.prepare_final_return(survivor or self._find_beneficiary(), survivor)
         self.is_deceased = True
         self._death_month_index = self.model.month_index
         self.model.event_log.add(Event(EventKind.DIED, person=self, message=f"{self.name} died at age {self.age}"))
@@ -1744,7 +1736,7 @@ class Person(LifeModelAgent):
 
         if spouse is not None:
             self._apply_survivor_adjustments(spouse)
-        elif inheritor is not None:
+        elif inheritor is not None and policy is None:
             # Income received this year before the death: a surviving spouse reports it on the year's
             # joint return (the decedent stays on the survivor's tax unit until year end). Without
             # one, the heir reports it (an approximation of the decedent's final return, which is not
@@ -1940,16 +1932,19 @@ class Person(LifeModelAgent):
         # (deductible, IRC §2053).
         taxable_base = max(0.0, gross_estate - self._marital_share(is_spouse) - self._unpaid_final_expenses - self.debt)
 
-        self._step_up_taxable_basis()
+        policy = self.model.ontario_taxpayers.get(self)
+        if policy is None or not (is_spouse and policy.spouse_rollover_at_death):
+            self._step_up_taxable_basis()
         self._transfer_designated_accounts()
 
-        if not is_spouse:
+        if not is_spouse and policy is None:
             self._liquidate_pretax_to(inheritor)
 
         self._reassign_owned_agents(inheritor)
         self._pass_cash_and_debt_to(inheritor)
 
-        self._apply_estate_tax(inheritor, taxable_base)
+        if policy is None:
+            self._apply_estate_tax(inheritor, taxable_base)
 
         self.model.event_log.add(
             Event(
@@ -2131,7 +2126,8 @@ class Person(LifeModelAgent):
         for acct in self._owned_financial_agents():
             acct.person = inheritor
         for debt in self.liabilities:
-            debt.person = inheritor
+            if debt.contracted:
+                debt.person = inheritor
         # Registry-backed items: move the registry entry and update the owner reference.
         for reg in self.model.registries.iter_registries():
             for item in list(reg.get_items(self)):

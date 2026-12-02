@@ -864,31 +864,56 @@ class TaxUnit:
 
     def funding_quotes(self, on, rates):
         """Cash and price for each reachable tier of the current withdrawal order."""
+        from ..canada.corporation import shortfall_dividend_sources
+
         members = self.living_members
-        sources = self.withdrawal_order[1:]
-        by_source = {source: [] for source in sources}
-        for owner in self._members_for("bank"):
-            if owner not in members:
-                continue
-            for position in (*owner.accounts, *owner.corporations):
-                for quote in position.funding_quotes(on, rates):
-                    if quote.source in by_source and quote.balance > 0:
-                        by_source[quote.source].append((owner, quote))
-        for source in sources:
-            quotes = sorted(by_source[source], key=lambda item: item[1].cost_pct)
+        drawn = {}
+        for source in self.withdrawal_order[1:]:
+            key = _floor_key(source)
+            quotes = []
+            if source == "corporate_dividend":
+                positions = shortfall_dividend_sources(members, on)
+            else:
+                positions = (
+                    (owner, account)
+                    for owner in self._members_for(source) if owner in members
+                    for account in (owner.withdrawal_buckets(source) if source in (
+                        "pretax", "roth_basis", "roth_earnings",
+                    ) else owner.accounts_for_draw(source))
+                )
+            for owner, position in positions:
+                if isinstance(position, tuple):
+                    account, bucket = position
+                    if bucket.withhold:
+                        account_quotes = account.funding_quotes(on, rates)
+                    else:
+                        account_quotes = (bucket.quote(source, account.expected_growth_rate, rates),)
+                    overlap = drawn.get((account, key), 0.0)
+                    if overlap and key == "roth":
+                        account_quotes = tuple(replace(q, balance=max(0.0, q.balance - overlap)) for q in account_quotes)
+                    position = account
+                else:
+                    account_quotes = position.funding_quotes(on, rates)
+                quotes.extend((owner, position, q) for q in account_quotes if q.source == source and q.balance > 0)
             house_cap = self._available_for(source)
-            remaining = float("inf") if house_cap is None else house_cap
-            member_caps = {
-                owner: max(0.0, sum(q.balance for m, q in quotes if m is owner) - floor)
-                for owner in members
-                if (floor := owner.withdrawal_floors.get(source, 0.0))
-            }
-            for owner, quote in quotes:
-                cap = member_caps.get(owner, float("inf"))
-                gross = min(quote.balance, remaining, cap)
+            remaining = float("inf") if house_cap is None else house_cap - drawn.get(key, 0.0)
+            member_caps = {}
+            for owner in members:
+                floor = owner.withdrawal_floors.get(key, 0.0)
+                if floor:
+                    balance = (
+                        sum(q.balance for m, _, q in quotes if m is owner)
+                        if source == "corporate_dividend" else self._source_balance(owner, source)
+                    )
+                    member_caps[owner] = max(0.0, balance - floor - drawn.get((owner, key), 0.0))
+            for owner, position, quote in quotes:
+                gross = min(quote.balance, remaining, member_caps.get(owner, float("inf")))
                 if gross <= 0:
                     continue
                 remaining -= gross
+                drawn[key] = drawn.get(key, 0.0) + gross
+                drawn[owner, key] = drawn.get((owner, key), 0.0) + gross
+                drawn[position, key] = drawn.get((position, key), 0.0) + gross
                 if owner in member_caps:
                     member_caps[owner] -= gross
                 yield gross * quote.cash_fraction, quote.cost_pct
@@ -908,7 +933,7 @@ class TaxUnit:
         # The most the step may take out of the source: the household floor's spare, each member's
         # own floor (ending targets), and ``max_gross`` for gross registered draws, whichever is least.
         cap = self._available_for(source)
-        floor = sum(member.withdrawal_floors.get(source, 0.0) for member in self.members)
+        floor = sum(member.withdrawal_floors.get(_floor_key(source), 0.0) for member in self.members)
         if floor:
             spare = max(0.0, self._source_total(source, dividend_on) - floor)
             cap = spare if cap is None else min(cap, spare)
@@ -931,27 +956,20 @@ class TaxUnit:
             if raised >= amount or (remaining_reduction is not None and remaining_reduction < 0.005):
                 break
             want = amount - raised
-            if source == "pretax":
-                member_before = self._source_balance(member, "pretax")
-                raised += member.withdraw_from_pretax_accounts(want, max_gross=remaining_reduction)
-                if remaining_reduction is not None:
-                    drawn_gross = member_before - self._source_balance(member, "pretax")
-                    remaining_reduction = max(0.0, remaining_reduction - drawn_gross)
-            elif source == "roth_basis":
-                if self._under_retirement_age(member):
-                    raised += member.withdraw_tax_free_from_roth_iras(want)
-            elif source == "roth_earnings":
-                got = member.withdraw_from_roth_401ks(want)
-                if want - got > 0:
-                    got += member.withdraw_tax_free_from_roth_iras(want - got)
-                raised += got
+            member_before = self._source_balance(member, source)
+            member_floor = member.withdrawal_floors.get(_floor_key(source), 0.0)
+            limit = remaining_reduction
+            if member_floor:
+                spare = max(0.0, member_before - member_floor)
+                limit = spare if limit is None else min(limit, spare)
+            if source in ("pretax", "roth_basis", "roth_earnings"):
+                raised += member.draw_withdrawal_buckets(source, want, max_reduction=limit)
             else:
-                member_before = self._source_balance(member, source)
-                raised += member.draw_cash_source(source, want, max_reduction=remaining_reduction)
-                if remaining_reduction is not None:
-                    remaining_reduction = max(
-                        0.0, remaining_reduction - (member_before - self._source_balance(member, source))
-                    )
+                raised += member.draw_cash_source(source, want, max_reduction=limit)
+            if remaining_reduction is not None:
+                remaining_reduction = max(
+                    0.0, remaining_reduction - (member_before - self._source_balance(member, source))
+                )
         self._log_draws(source, before)
         return raised
 
@@ -970,8 +988,7 @@ class TaxUnit:
             return member.pretax_account_balance
         if source in ("brokerage", "tax_free", "fixed_income", "reserve"):
             return sum(account.draw_balance for account in member.accounts_for_draw(source))
-        roth_401k = sum(a.roth_balance for a in member.all_retirement_accounts)
-        return roth_401k + sum(a.balance for a in member.roth_iras)
+        return sum(account.withdrawal_floor_balance("roth") for account in member.accounts)
 
     def _source_balances(self, source: str) -> dict[int, float]:
         return {m.unique_id: self._source_balance(m, source) for m in self.members}
@@ -1289,7 +1306,7 @@ class TaxUnit:
                 continue
             interest = due * rate
             interest_by_member[member.unique_id] = interest_by_member.get(member.unique_id, 0.0) + interest
-            carried = due + interest
+            carried = member.carried_bills.service_month()
             total += carried
             lines.append(
                 _BillLine(carried, FlowKind.DEBT_SERVICE, member, "repay unpaid bills", to_account=debt_label(member))
@@ -1304,7 +1321,6 @@ class TaxUnit:
                     sink="interest on unpaid bills",
                 )
             )
-            member.debt = snap_money(member.debt - due)
         return lines, total
 
     def _spending_lines(self, spending_by_member: dict[int, float]) -> "tuple[list[_BillLine], float]":
@@ -1523,7 +1539,7 @@ class TaxUnit:
         total = 0.0
         if month == SETTLEMENT_MONTH:
             for member in self.living_members:
-                owed = member.taxes_owed
+                owed = member.assessed_tax.service_month()
                 if owed > 0:
                     lines.append(
                         _BillLine(
@@ -2248,7 +2264,7 @@ def _loan_lines(
 
 def tax_due_label(person) -> str:
     """Label of a person's balance due on a filed return, payable in April (a liability)."""
-    return f"TaxDue:{person.unique_id}"
+    return person.assessed_tax.ledger_label
 
 
 def tax_refund_label(person) -> str:

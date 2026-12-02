@@ -9,7 +9,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, ClassVar, Optional
 
 from .cash_funding import CashFundingSource
-from .debt.liability import Liability
+from .debt.liability import ContractedLiability
 from .deprecated_names import deprecated_arguments
 from .economy import annual_to_monthly
 from .ledger import FlowKind
@@ -59,6 +59,12 @@ class FinancialAccount(LifeModelAgent, CashFundingSource, ABC):
 
     def draw_cash(self, amount: float) -> float:
         return self.withdraw(amount)
+
+    def withdrawal_floor_balance(self, source: str) -> float:
+        return 0.0
+
+    def withdrawal_buckets(self, source: str):
+        return ()
 
     allocation_kind: ClassVar[FlowKind] = FlowKind.TRANSFER
 
@@ -195,7 +201,7 @@ LOAN_RENAMES = {
 }
 
 
-class Loan(Liability):
+class Loan(ContractedLiability):
     """Abstract base class for amortizing loans.
 
     The ABC owns amortization: :meth:`make_payment` applies a single **monthly** payment (loans
@@ -945,12 +951,26 @@ class Benefit(LifeModelAgent, ABC):
     def owner(self) -> "Person":
         return self.person
 
+    @owner.setter
+    def owner(self, value: "Person") -> None:
+        self.person = value
+
+    def owner_alive_in(self, when: date) -> bool:
+        """Whether the owner is alive through this forecast month, using known deaths."""
+        owner = self.owner
+        if owner.is_deceased:
+            return False
+        if owner.mortality_mode.value == "fixed_age" and owner.death_age is not None:
+            return (when.year, when.month) <= owner.get_period_at_age(owner.death_age)
+        return True
+
     def remove(self):
         self.model.registries.benefits.unregister(self.person, self)
         super().remove()
 
-    def receive_payment(self, amount: float, *, source: str, cause: str | None = None) -> None:
-        self.owner.receive_cash(amount, source=source, kind=FlowKind.BENEFIT, cause=cause)
+    def receive_payment(self, amount: float, *, source: str, cause: str | None = None, recipient=None) -> None:
+        recipient = self.owner if recipient is None else recipient
+        recipient.receive_cash(amount, source=source, kind=FlowKind.BENEFIT, cause=cause)
 
     def forecast_cash(self, when: date) -> float:
         """Net payment at a dated payment event."""

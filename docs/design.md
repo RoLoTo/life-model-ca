@@ -28,11 +28,12 @@ the interface, including its own valuation and growth, and a home held at the ho
 
 ### `Liability`
 
-A liability has a balance, an interest rate and an after-tax cost that reflects its deductible share. Its interface is `service_month()`, `prepay_capacity(when)`, `prepay(amount, when, payer=)` and `payoff_amount(when)`. The payer defaults to the borrower and can use their own or joint spendable bank accounts. The lender's prepayment privilege determines capacity, with no lender cap on a credit line up to its payoff amount. Amortizing loans and revolving credit share this interface. A credit line secured by an asset has a credit limit and a link to that asset. The base registers every contracted liability, including mortgages, with its
-borrower in `Person.liabilities`. Debt
-service partitions monthly payments by their billing asset. This keeps the mortgage charge, insurance
-and rental-interest treatment in their original order and uses the same servicing code when the
-last day of the month is a rental sale closing.
+A liability has a balance, an interest rate and an after-tax cost that reflects its deductible share. Its interface is `service_month()`, `prepay_capacity(when)`, `prepay(amount, when, payer=)` and `payoff_amount(when)`. The payer defaults to the borrower and can use their own or joint spendable bank accounts. The lender's prepayment privilege determines capacity, with no lender cap on a credit line up to its payoff amount. Amortizing loans and revolving credit share this interface. A credit line secured by an asset has a credit limit and a link to that asset. The base registers contracted and settlement liabilities with their borrower in `Person.liabilities`.
+Debt service partitions contracted payments by their billing asset. The mortgage charge, insurance
+and rental-interest treatment retain their billing order, including a rental sale on the last day
+of the month. Carried bills roll with interest in the next eligible monthly bill. Assessed tax
+settles through the tax policy on its due date. The allocator accepts optional contracted
+prepayments. The horizon check preserves assessed tax as a separate cash requirement.
 
 ### Accounts
 
@@ -44,10 +45,11 @@ balance sheet and use their scheduled transfers, sale, issue or release rules.
 
 ### Benefits
 
-`Person.benefits` holds employer and Canadian public pensions. `Benefit` owns registration,
-payment and dated scheduling. The forecast uses the same owner's dated benefit cash and ongoing
-pension income. Programs retain their own eligibility, pricing, indexation and pension tax rules.
-Employer pension income in the Ontario engine uses its booked taxable amount as ordinary income.
+`Person.benefits` holds employer pensions, public pensions, Social Security and annuities.
+`Benefit` owns registration, payment and dated scheduling. The forecast uses the same owner's
+dated and recurring benefit cash. Programs retain their own eligibility, pricing, indexation
+and tax rules. CPP and OAS each accept one entitlement per eligible taxpayer. Employer pension
+income in the Ontario engine uses its booked taxable amount as ordinary income.
 
 ### People
 
@@ -57,6 +59,30 @@ taxpayer. Each taxpayer has their own registered room, income facts, booked tax 
 dates. A historical single-policy block still loads. For multiple taxpayers, use a list of settings
 with a person ID on each. The spending search changes the selected person's budget and checks the
 other taxpayers' billed and terminal obligations.
+
+Two configured Ontario spouses file individual returns. The simplified `rrif_split_fraction`
+election applies to eligible ordinary RRIF income at age 65+, limits the transfer to one direction
+and 50%, and splits the associated withholding. The pension credit follows each spouse's eligibility.
+Each owner retains their own registered room. [CRA pension income splitting](https://www.canada.ca/en/revenue-agency/services/tax/individuals/topics/pension-income-splitting.html).
+
+The covered final T1 models individually owned residual bank, brokerage, cash reserves, RRSP,
+RRIF and TFSA with a living Ontario estate payer. The default uses taxable brokerage disposition
+at market value, ordinary registered income for RRSP and RRIF, and tax-free TFSA value at death.
+The explicit `spouse_rollover_at_death` assumption requires qualifying spousal terms for the
+covered property, direct RRSP transfer, RRIF successor designation and TFSA successor holder.
+The death-year assessment includes the booked CPP and OAS amounts for that month. Minimum tax
+is exempt in the death year. Settle April 30 for deaths through October or six months from the
+modeled date of death in November and December. The monthly model uses the first of the death
+month to set that date. It excludes holiday extensions, tax instalment adjustments, spouse
+credits, spousal RRSP contributions and attribution, split elections in a death year, estate T3,
+capital-loss elections, and death valuations for real property, private equity and corporations.
+[CRA final returns](https://www.canada.ca/en/revenue-agency/services/tax/individuals/life-events/doing-taxes-someone-died/prepare-returns.html),
+[CRA payment dates](https://www.canada.ca/en/revenue-agency/services/tax/individuals/life-events/doing-taxes-someone-died/prepare-returns/filing-deadlines.html),
+[ITA section 127.55](https://laws-lois.justice.gc.ca/eng/acts/I-3.3/section-127.55.html).
+
+Native snapshots carry active Ontario rental terms, valuation anchors, year-to-date tax facts,
+and funded option recognition separately from shares recognized for tax. Opening estate balances
+retain their own dates and settle through their payer's assessed tax account.
 
 ## Cash flow
 
@@ -113,8 +139,10 @@ other taxpayers' billed and terminal obligations.
   Pay already booked before an event remains available in that month. New salaries and pay
   changes arrive before the month's bills. Self-employment uses current base receipts less expenses.
   Corporate salary uses scheduled payroll inputs and local year-to-date totals. Canadian pensions
-  use their scheduled dates and indexation. Vested defined-benefit income starts at its modeled
-  eligibility month with the currently accrued entitlement, commencement adjustment and COLA.
+  use their scheduled dates and indexation. Defined-benefit income forecasts year-end service
+  from booked work and configured sponsor job dates, then estimates commencement and COLA. The
+  forecast includes Social Security based on the booked earnings and known withholding, and annuity
+  cash based on payout eligibility, modeled reserve, indexation and scheduled payout.
 - **Replacement cash:** `cash_allocation.liquidity.price_replacement_cash` optionally
   extends the forecast through the lookahead window for discretionary liability payments.
   Cash for a projected gap is protected unless the household's withdrawal sequence can
@@ -137,7 +165,8 @@ other taxpayers' billed and terminal obligations.
   base. For cash-sized purchases, estimate maximum financing consistent with the minimum down
   payment. The forecast omits closing cash, implicit mortgage insurance for future purchases,
   future home sales and rental conversions, new credit draws, general escalators, bonuses,
-  Social Security, annuities and new defined-benefit vesting. Mortgage payoff funding reserves enough
+  future unbooked Social Security earnings and earnings-test assessments, and benefit changes that
+  depend on a future survivor election. Mortgage payoff funding reserves enough
   for the settlement floor after applying direct replacement and any remaining credit. If later
   obligations require cash above that floor, the forecast also reserves the entire unreplaced payoff
   because settlement uses available bank cash before drawing on the bridge. Credit committed to
@@ -169,17 +198,15 @@ other taxpayers' billed and terminal obligations.
 
 The code doesn't follow these principles yet in the following ways. Remove an entry when it's fixed.
 
-- `Person.liabilities` omits unpaid bills carried in `person.debt` and accrued `TaxDue`.
 - Archived specs can still contain month-end surplus events. The spec reader sizes their payment using the original reserves and executes it through `Liability.prepay`.
 - `deductible_share` duplicates eligibility rules from the tax code.
 - `CarLoan` has no vehicle asset behind it.
-- Ontario's individual return model covers residents without dependants. Spousal tax treatment
-  and Ontario estate returns need separate rules.
-- The pretax and Roth waterfall still groups several product-specific draw paths. Replacement-cash
-  pricing sorts estimated costs within each tier and can differ from per-account execution order.
-- Annuity and Social Security scheduling use their respective product agents.
-- A started Ontario rental and a funded option exercise awaiting tax recognition still need the
-  original scenario replay to reconstruct their opening tax and asset state.
+- The insurance model prices active health cost-sharing terms as alternative coverage and applies
+  the lowest projected out-of-pocket amount. It caps modeled LTC reimbursements at eligible costs
+  still unreimbursed. Marketplace household coordination, open claims and health year-to-date
+  state are outside full native point-in-time replay.
+- The scoped Ontario final T1 uses the stated asset and estate-payer eligibility. Unsupported
+  holdings need facts and a separate estate model before a synthetic final return can include them.
 
 ## Decision log
 

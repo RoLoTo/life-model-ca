@@ -285,11 +285,10 @@ def continuity(ctx: YearContext) -> list[Violation]:
 
 
 def _liability_labels(ctx: YearContext) -> set[str]:
-    from .base_classes import Loan
-    from .debt.credit_card import RevolvingDebt
+    from .debt.liability import Liability
     from .ledger import account_label
 
-    labels = {account_label(a) for a in ctx.model.agents if isinstance(a, (Loan, RevolvingDebt))}
+    labels = {account_label(a) for a in ctx.model.agents if isinstance(a, Liability)}
     labels.update(
         label for label in ctx.balances.closing.lines if label.startswith(("Debt:", "TaxDue:", "DatedPayable:"))
     )

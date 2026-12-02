@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, ClassVar
 
 from ..base_classes import RetirementAccount
-from ..cash_funding import FundingQuote
+from ..cash_funding import WithdrawalBucket
 from ..deprecated_names import deprecated_arguments
 from ..ledger import FlowKind
 from ..limits import required_rmd_for_year
@@ -311,35 +311,35 @@ class Job401kAccount(RetirementAccount):
         self.pretax_balance += amount
         return True
 
-    def funding_quotes(self, when, rates):
-        growth = self.expected_growth_rate
+    def _distribute_pretax(self, amount: float) -> float:
+        paid = self.deduct_pretax(amount)
+        self.person.income.add(IncomeType.PRETAX_DISTRIBUTION, paid, source="401k")
+        self.person._charge_early_withdrawal_penalty(paid)
+        return paid
+
+    def withdrawal_floor_balance(self, source: str) -> float:
+        return self.roth_balance if source == "roth" else 0.0
+
+    def withdrawal_buckets(self, source: str):
         penalty = self.owner.early_withdrawal_penalty(1.0)
-        after_tax = self.after_tax_earnings_fraction
-        roth = (
-            (1 - self.roth_basis / self.roth_balance)
-            if penalty and self.roth_basis is not None and self.roth_balance
-            else 0
-        )
-        return (
-            FundingQuote("pretax", self.pretax_balance, rates.deferred_cost(growth, penalty=penalty)),
-            FundingQuote(
-                "pretax",
-                self.after_tax_balance,
-                rates.deferred_cost(
-                    growth,
-                    taxable_fraction=after_tax,
-                    penalty=penalty * after_tax,
-                ),
-            ),
-            FundingQuote(
-                "roth_earnings",
-                self.roth_balance,
-                rates.deferred_cost(
-                    growth,
-                    taxable_fraction=roth,
-                    penalty=penalty * roth,
-                ),
-            ),
+        if source == "pretax":
+            return (
+                WithdrawalBucket(0, self.pretax_balance, self._distribute_pretax,
+                                 "pre-tax 401k withdrawal", 1.0, penalty),
+                WithdrawalBucket(1, self.after_tax_balance, self.distribute_after_tax,
+                                 "after-tax 401k withdrawal", self.after_tax_earnings_fraction, penalty),
+            )
+        if source == "roth_earnings":
+            return (WithdrawalBucket(
+                0, self.roth_balance, self.distribute_roth, "Roth 401k withdrawal",
+                0.0 if self.is_useable else self.roth_earnings_fraction, penalty,
+            ),)
+        return ()
+
+    def funding_quotes(self, when, rates):
+        return tuple(
+            bucket.quote(source, self.expected_growth_rate, rates)
+            for source in ("pretax", "roth_earnings") for bucket in self.withdrawal_buckets(source)
         )
 
     def withdraw(self, amount: float) -> float:

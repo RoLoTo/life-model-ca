@@ -134,9 +134,11 @@ def _debt_id(agent) -> str:
 
 
 def personal_debts(model, owner) -> dict[str, Decimal]:
-    """Every debt on the owner's balance sheet, keyed by debt id. Unpaid bills are ``unpaid_bills``."""
-    debts = {"unpaid_bills": money(D(str(owner.debt)))}
+    """Debts subject to horizon allowances. Assessed tax is reserved separately."""
+    debts = {}
     for liability in owner.liabilities:
+        if liability.reserved_as_tax:
+            continue
         key = _debt_id(liability)
         debts[key] = debts.get(key, _ZERO) + money(D(str(liability.balance)))
     return debts
@@ -284,7 +286,6 @@ def _evaluate(spec, person, from_year, spending, index_pct, cash_reserve, seed, 
     case = _with_budget(spec, person, from_year, spending, index_pct)
     model = build(case, seed=seed, checks="strict", collect_data=False)
     owner = model.household.people[person]
-    policy = model.tax_policy_for(owner)
     fund_household_final_reserves(
         model, person=person, cash_reserve=cash_reserve, ending=ending, from_year=from_year
     )
@@ -324,8 +325,7 @@ def _evaluate(spec, person, from_year, spending, index_pct, cash_reserve, seed, 
     if unknown:
         raise ValueError(f"Ending debt targets name no debt in the household: {sorted(unknown)}")
     bank = money(D(str(owner.usable_bank_balance)))
-    returns = policy.tax_settlements()
-    unpaid_tax = sum((max(D(0), tax.balance - tax.amount_settled) for tax in returns), D(0))
+    unpaid_tax = money(D(str(owner.assessed_tax.balance)))
     liabilities = _debts_due(model, owner, ending.debts)
     available = bank - unpaid_tax - liabilities
     sources = ending_sources(model, person=person)

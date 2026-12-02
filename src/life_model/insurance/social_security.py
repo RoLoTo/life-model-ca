@@ -41,10 +41,10 @@
 
 from typing import TYPE_CHECKING, ClassVar
 
+from ..base_classes import Benefit
 from ..config.financial_config import resolve_financial_config as _fin
 from ..deprecated_names import deprecated_arguments
-from ..ledger import FlowKind
-from ..model import Event, LifeModelAgent, snap_money
+from ..model import Event, snap_money
 from ..people.person import Person
 from ..tax.federal import FilingStatus
 
@@ -386,7 +386,7 @@ def earnings_test_exempt_amounts(
     return prior_lower * 12, prior_higher * 12
 
 
-class SocialSecurity(LifeModelAgent):
+class SocialSecurity(Benefit):
     """Social Security benefits: a monthly benefit from the month the person reaches
     ``withdrawal_start_age`` (exact age), at the year's primary insurance amount (with COLAs).
 
@@ -442,8 +442,7 @@ class SocialSecurity(LifeModelAgent):
             ValueError: If the withdrawal start age is before the earliest age for early withdrawal
         """
         person, withdrawal_start_age, income_history = owner, claim_age, earnings_history
-        super().__init__(person.model)
-        self.person = person
+        super().__init__(person, "Social Security")
         self.withdrawal_start_age = withdrawal_start_age or person.retirement_age
         self.pia_override = pia_override_monthly
         self.fra_from_birth_year = fra_from_birth_year
@@ -610,7 +609,7 @@ class SocialSecurity(LifeModelAgent):
         """``(year, month)`` the person reaches full retirement age."""
         return self.person.get_period_at_age(self.normal_retirement_age)
 
-    def get_early_delayed_pia(self, pia: float) -> float:
+    def get_early_delayed_pia(self, pia: float, period=None) -> float:
         """Computes the early or delayed PIA for a person
 
         Args:
@@ -626,7 +625,8 @@ class SocialSecurity(LifeModelAgent):
         if self.withdrawal_start_age < normal_ret_age:
             # Reduce for early withdrawal
             months_early = (normal_ret_age - self.withdrawal_start_age) * 12
-            if self.months_withheld and (self.model.year, self.model.month) >= self._fra_period():
+            period = period or (self.model.year, self.model.month)
+            if self.months_withheld and period >= self._fra_period():
                 # Adjustment of the reduction factor at FRA: months whose benefits the earnings test
                 # withheld in full no longer count as early (42 U.S.C. 402(q)(7)).
                 months_early = max(0.0, months_early - self.months_withheld)
@@ -691,15 +691,16 @@ class SocialSecurity(LifeModelAgent):
         # Round to the nearest cent
         return round(pia, 2)
 
-    def spousal_amount(self) -> float:
+    def spousal_amount(self, period=None) -> float:
         """This month's spousal benefit (0 unless ``spousal_benefit`` and both spouses are claiming)."""
         spouse = self.person.spouse
         if not self.spousal_benefit or spouse is None or spouse.is_deceased:
             return 0.0
         worker = spouse.social_security
-        if worker is None or not worker.is_claiming or not self.is_claiming:
+        period = period or (self.model.year, self.model.month)
+        if worker is None or period < max(worker.claim_period, self.claim_period):
             return 0.0
-        year = self.model.year
+        year = period[0]
         percent = self.model.config.social_security.spousal_benefit_percent
         excess = percent / 100 * worker.primary_insurance_amount(year) - self.primary_insurance_amount(year)
         if excess <= 0:
@@ -717,6 +718,38 @@ class SocialSecurity(LifeModelAgent):
         if pia is None:
             pia = self._pia_by_year[year] = self.get_pia()
         return max(pia, self.survivor_pia_floor) + self.spousal_amount()
+
+    def is_eligible(self) -> bool:
+        return self.is_claiming and not self.owner.is_deceased
+
+    def get_annual_benefit(self) -> float:
+        return self.monthly_benefit() * 12 if self.is_claiming else 0.0
+
+    def forecast_recurring_cash(self, when) -> float:
+        from datetime import date
+
+        if not self.owner_alive_in(when):
+            return 0.0
+        year, month = (self.model.year, self.model.month)
+        target = when.year, when.month
+        withholding = self.withholding_due
+        while (year, month) < target:
+            year, month = (year + 1, 1) if month == 12 else (year, month + 1)
+            period = year, month
+            if period < self.claim_period:
+                continue
+            pia = self._pia_by_year.get(year)
+            if pia is None or (self.months_withheld and (self.model.year, self.model.month) < self._fra_period() <= period):
+                pia = round(self.get_early_delayed_pia(self.primary_insurance_amount(year), period), 2)
+            benefit = max(pia, self.survivor_pia_floor) + self.spousal_amount(period)
+            spouse = self.owner.spouse
+            if spouse is not None and spouse.social_security is not None and not spouse.social_security.owner_alive_in(date(year, month, 1)):
+                benefit -= self.spousal_amount(period)
+            paid = max(0.0, benefit - withholding)
+            withholding = max(0.0, withholding - benefit)
+            if period == target:
+                return paid
+        return 0.0
 
     def pre_step(self):
         # Pay the month's benefit once benefits have started: the gross benefit is deposited as cash
@@ -743,7 +776,7 @@ class SocialSecurity(LifeModelAgent):
             if benefit <= 0:
                 return
             self.person.income.add_social_security(benefit)
-            self.person.receive_cash(benefit, source="Social Security", kind=FlowKind.BENEFIT)
+            self.receive_payment(benefit, source="Social Security")
             self.person.stat_ss_income = snap_money(self.person.stat_ss_income + benefit)
 
     def step(self):

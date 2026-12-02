@@ -45,6 +45,8 @@ class DebtService:
         """
         lines = []
         for debt in self.person.liabilities:
+            if not debt.contracted:
+                continue
             before = debt.principal
             paid = debt.service_year()
             lines.append((debt, paid, debt.interest_paid_this_year, before, debt.principal))
@@ -54,7 +56,8 @@ class DebtService:
         """Partition the liabilities into housing bills and a general debt bill."""
         groups = defaultdict(list)
         for debt in self.person.liabilities:
-            groups[debt.housing_bill_asset].append(debt)
+            if debt.contracted:
+                groups[debt.housing_bill_asset].append(debt)
         return groups
 
     def service_month_detail(
@@ -68,6 +71,8 @@ class DebtService:
         """
         lines = []
         for debt in self.person.liabilities if debts is None else debts:
+            if not debt.contracted:
+                continue
             before = debt.principal
             interest_before = debt.interest_paid_this_year
             paid = debt.service_month()

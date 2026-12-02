@@ -104,7 +104,7 @@ class TestLiability(unittest.TestCase):
     def test_liabilities_includes_the_mortgage_once(self):
         card = CreditCard(self.owner, name="Card", credit_limit=1000)
         self.assertEqual(self.owner.all_debts, [card])
-        self.assertCountEqual(self.owner.liabilities, [card, self.mortgage])
+        self.assertCountEqual(self.owner.liabilities, [card, self.mortgage, self.owner.carried_bills, self.owner.assessed_tax])
         self.assertTrue(all(isinstance(debt, Liability) for debt in self.owner.liabilities))
 
     def test_common_service_includes_multiple_mortgages_and_other_loans(self):
@@ -186,7 +186,7 @@ class TestLiability(unittest.TestCase):
 
     def test_liabilities_after_sale(self):
         self.home.sell(selling_cost_percent=0)
-        self.assertEqual(self.owner.liabilities, [])
+        self.assertCountEqual(self.owner.liabilities, [self.owner.carried_bills, self.owner.assessed_tax])
 
     def _married_household(self):
         inputs = capped_inputs()
@@ -201,11 +201,11 @@ class TestLiability(unittest.TestCase):
         owner, spouse = (built.people[name] for name in ("alex", "sam"))
         mortgage = built.items["home"].mortgage
         card = CreditCard(owner, name="Card", credit_limit=1000, balance=100)
-        self.assertCountEqual(owner.liabilities, [mortgage, card])
-        self.assertEqual(spouse.liabilities, [])
+        self.assertCountEqual(owner.liabilities, [mortgage, card, owner.carried_bills, owner.assessed_tax])
+        self.assertCountEqual(spouse.liabilities, [spouse.carried_bills, spouse.assessed_tax])
         owner.die()
         self.assertEqual(owner.liabilities, [])
-        self.assertCountEqual(spouse.liabilities, [mortgage, card])
+        self.assertCountEqual(spouse.liabilities, [mortgage, card, spouse.carried_bills, spouse.assessed_tax])
         self.assertIs(mortgage.person, spouse)
 
     def test_deductible_share_of_us_mortgage(self):
@@ -255,6 +255,9 @@ class TestLiability(unittest.TestCase):
 
         def prepay():
             for debt in owner.liabilities:
+                if not debt.allocation_timings:
+                    self.assertEqual(debt.prepay(100, date(2026, 1, 20)), 0)
+                    continue
                 with self.subTest(debt=type(debt).__name__):
                     self.assertEqual(debt.prepay(100, date(2026, 1, 20)), 100)
 

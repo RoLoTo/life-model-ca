@@ -63,15 +63,20 @@ class CanadianPension(Benefit):
         return float(12 * self.monthly_payment(date(year, self.model.month, 1), rate_year=policy.rate_year(year)))
 
     def forecast_cash(self, when: date) -> float:
-        if self.owner.is_deceased or (when.year, when.month) < self.starts:
+        if not self.owner_alive_in(when) or (when.year, when.month) < self.starts:
             return 0.0
         policy = self.model.tax_policy_for(self.owner)
         return float(self.monthly_payment(when, rate_year=policy.rate_year(when.year)) - self.monthly_withholding)
 
     def pay(self, when: date) -> None:
-        if not self.is_eligible():
-            return
         policy = self.model.tax_policy_for(self.owner)
+        recipient = self.owner
+        if self.owner.is_deceased:
+            if (when.year, when.month) != getattr(policy, "death_period", None):
+                return
+            recipient = policy.estate_payer
+        if (when.year, when.month) < self.starts:
+            return
         if getattr(policy, "owner", None) is not self.owner:
             raise ValueError("Canadian pensions require the owner's Ontario income tax policy")
         amount = self.monthly_payment(when, rate_year=policy.rate_year(when.year))
@@ -82,6 +87,7 @@ class CanadianPension(Benefit):
             float(net),
             source=self.kind.upper(),
             cause=f"{self.kind.upper()} retirement benefit paid on {when.isoformat()}",
+            recipient=recipient,
         )
         self.stat_pension_income += float(amount)
         self.model.event_log.add(

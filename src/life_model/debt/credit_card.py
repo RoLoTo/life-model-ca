@@ -9,7 +9,7 @@ from enum import Enum
 from ..deprecated_names import deprecated_arguments
 from ..ledger import FlowKind
 from ..people.person import Person
-from .liability import Liability
+from .liability import ContractedLiability
 
 
 class CreditCardType(Enum):
@@ -31,7 +31,7 @@ class PaymentStrategy(Enum):
     INTEREST_ONLY = "interest_only"  # Pay the month's interest (a HELOC's draw period).
 
 
-class RevolvingDebt(Liability):
+class RevolvingDebt(ContractedLiability):
     """Open-ended revolving debt (e.g. a credit card).
 
     Unlike an amortizing :class:`~life_model.base_classes.Loan`, revolving debt has no fixed term:

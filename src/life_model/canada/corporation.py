@@ -80,7 +80,9 @@ class Corporation(LifeModelAgent, CashFundingSource):
         self.operating_balances: dict[str, OperatingBalance] = {}
         self.payroll_ytd: dict[int, YearToDate] = {}
         self.operating_profit: dict[int, Decimal] = {}
+        self.interest_accounts: list[CorporateInterestAccount] = []
         self.investments: CorporateInterestAccount | None = None
+        self.investments_as_list = False
         self.investment_interest: dict[int, Decimal] = {}
         self.nerdtoh = Decimal(0)
         self.dividends_paid: dict[int, Decimal] = {}
@@ -147,28 +149,45 @@ class Corporation(LifeModelAgent, CashFundingSource):
             (-item.amount for item in self.operating_balances.values() if item.amount < 0), Decimal(0)
         )
 
-    def invest_surplus(self, on: date, cash_to_keep: Decimal, reference: str) -> None:
-        if self.investments is None:
-            raise ValueError("Surplus investment requires the corporation's interest-bearing account")
+    def investment_account(self, target: str | None):
+        if target is None and len(self.interest_accounts) == 1:
+            return self.interest_accounts[0]
+        for account in self.interest_accounts:
+            if target is not None and getattr(account, "spec_id", None) == target:
+                return account
+        raise ValueError(f"Specify a configured investment account for {self.name}")
+
+    @property
+    def invested_cash(self) -> Decimal:
+        return sum((account.value for account in self.interest_accounts), Decimal(0))
+
+    def invest_surplus(self, on: date, cash_to_keep: Decimal, reference: str, target: str | None = None) -> None:
+        account = self.investment_account(target)
         amount = max(Decimal(0), self.cash - self.cash_obligations() - cash_to_keep)
         if amount:
-            self.investments.transfer(on, amount, reference)
+            account.transfer(on, amount, reference)
 
     def _redeem_for(self, amount: Decimal, on: date, reference: str) -> None:
         needed = amount - self.cash
         if needed <= 0:
             return
-        available = self.investments.value if self.investments is not None else Decimal(0)
+        available = self.invested_cash
         if available < needed:
             raise CorporateCashShortfall(self, on, reference, needed - available)
-        self.investments.transfer(on, -needed, reference)
+        for account in self.interest_accounts:
+            take = min(needed, account.value)
+            if take:
+                account.transfer(on, -take, reference)
+                needed -= take
+            if not needed:
+                break
 
     def _record(self, activity: str, on: date, **details) -> None:
         unpaid = sum((p.amount for p in self.payables.values() if not p.paid), Decimal(0))
         receivable = sum((b.amount for b in self.operating_balances.values() if b.amount > 0), Decimal(0))
         unpaid += sum((-b.amount for b in self.operating_balances.values() if b.amount < 0), Decimal(0))
-        invested = self.investments.value if self.investments is not None else Decimal(0)
-        if self.investments is not None or self.investment_interest or self.nerdtoh:
+        invested = self.invested_cash
+        if self.interest_accounts or self.investment_interest or self.nerdtoh:
             details.update(investments_cad=str(invested), nerdtoh_cad=str(self.nerdtoh))
         refund_due = sum((claim.amount for claim in self.dividend_refunds.values()), Decimal(0))
         if self.dividends_paid or self.dividend_refunds:
@@ -389,7 +408,7 @@ class Corporation(LifeModelAgent, CashFundingSource):
     def dividend_capacity(self, on: date, *, redeem_investments: bool = True) -> Decimal:
         """Liquid assets available for a dividend after known payables and unaccrued active and passive tax."""
         year = self.fiscal_year(on)
-        invested = self.investments.value if redeem_investments and self.investments is not None else Decimal(0)
+        invested = self.invested_cash if redeem_investments else Decimal(0)
         projected_tax = self._projected_income_tax(year)
         return max(Decimal(0), self.cash + invested - self.cash_obligations() - projected_tax)
 
@@ -402,10 +421,12 @@ class Corporation(LifeModelAgent, CashFundingSource):
             return ()
         capacity = float(self.dividend_capacity(when))
         growth = 0.0
-        if self.investments is not None and self.investments.value:
+        invested = self.invested_cash
+        if invested:
             # Passive tax that remains after the dividend refund reduces the deposit return.
             tax = ontario_ccpc_interest_tax(Decimal(100), Decimal(0))
-            growth = float(self.investments.annual_yield_pct * (1 - (tax.total - tax.refundable) / 100))
+            average_yield = sum(a.value * a.annual_yield_pct for a in self.interest_accounts) / invested
+            growth = float(average_yield * (1 - (tax.total - tax.refundable) / 100))
         personal_tax = rates.dividend
         cost = growth + 100 * max(0.0, personal_tax - rates.planned_dividend) / max(0.01, 1 - personal_tax)
         return (FundingQuote("corporate_dividend", capacity, cost),)
@@ -679,12 +700,14 @@ def _shortfall_corporations(owner, on: date):
 
 def shortfall_dividend_capacity(members, on: date) -> Decimal:
     """Dividend capacity of the corporations that fund the household's shortfalls."""
-    return sum((corp.dividend_capacity(on) for _, corp in _dividend_sources(members, on)), Decimal(0))
+    return sum((corp.dividend_capacity(on) for _, corp in shortfall_dividend_sources(members, on)), Decimal(0))
 
 
-def _dividend_sources(members, on):
+def shortfall_dividend_sources(members, on):
     for owner in sorted(members, key=lambda person: (person.name, person.unique_id)):
         if owner.is_deceased or owner.model.tax_policy_for(owner) is None:
+            continue
+        if owner.primary_bank_account is None or owner.primary_bank_account.reserve:
             continue
         yield from ((owner, corp) for corp in _shortfall_corporations(owner, on))
 
@@ -693,11 +716,9 @@ def fund_shortfall_with_dividends(members, on: date, amount: float, reference: s
     """Raise up to a dated household shortfall from opted-in corporations."""
     wanted = cents(Decimal(str(amount)))
     remaining = wanted
-    for owner, corp in _dividend_sources(members, on):
+    for owner, corp in shortfall_dividend_sources(members, on):
         if remaining <= 0:
             break
-        if owner.primary_bank_account is None or owner.primary_bank_account.reserve:
-            continue
         remaining -= corp.pay_dividend(
             owner,
             on,

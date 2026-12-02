@@ -98,12 +98,13 @@ class TestSchema(unittest.TestCase):
                 unit = extra.get("x-unit")
                 if unit == "USD/year":
                     self.assertTrue(name.endswith("_annual") or name == "earnings_history", f"{model.__name__}.{name}")
-                if unit == "USD/month":
-                    self.assertTrue(name.endswith("_monthly"), f"{model.__name__}.{name}")
+                if unit in ("USD/month", "CAD/month"):
+                    periodic_name = name.endswith("_monthly") or (unit == "CAD/month" and name.startswith("monthly_"))
+                    self.assertTrue(periodic_name, f"{model.__name__}.{name}")
                 if name.endswith("_annual"):
                     self.assertEqual(unit, "USD/year", f"{model.__name__}.{name}")
                 if name.endswith("_monthly"):
-                    self.assertEqual(unit, "USD/month", f"{model.__name__}.{name}")
+                    self.assertIn(unit, ("USD/month", "CAD/month"), f"{model.__name__}.{name}")
 
 
 def _all_models():

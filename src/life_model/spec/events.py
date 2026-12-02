@@ -673,7 +673,16 @@ def _add_account(builder: "_Builder", event: s.AddAccountEvent) -> None:
     person = builder.person(event.person)
     if isinstance(event.account, s.RRIF) and event.account.established_year != builder.model.year:
         raise ValueError("A newly opened RRIF must be established in its opening year")
+    if person.is_deceased:
+        return
+    policy = builder.model.tax_policy_for(person)
+    pool = None if policy is None else policy.foreign_cash_pool
+    foreign = isinstance(event.account, s.ForeignCashAccount)
+    if foreign and event.account.units and pool is not None and event.account.opening_cad_basis is None:
+        raise ValueError("A new USD balance needs a CAD basis when FX tax tracking is enabled")
     agent = builder.build_account(person, builder.spec.person(event.person), event.account)
+    if foreign and agent.units and pool is not None:
+        pool.move(builder.model.year, agent.units, agent.opening_cad_basis)
     if isinstance(event.account, s.RRIF):
         agent.on_year_start()
     if event.account.id is not None:
@@ -799,17 +808,16 @@ def _compile_corporate_event(builder: "_Builder", person, event: s.CorporateEven
         return [flow, corp.operating_settlement_event(event.id, due, event.amount)]
 
     if isinstance(event, s.CorporateInvestmentTransferEvent):
-        if corp.investments is None:
-            raise ValueError("An investment transfer requires the corporation's interest-bearing account")
+        account = corp.investment_account(event.investment)
         name = _name(event, f"{corp.name} investment transfer")
         if event.cash_to_keep is not None:
             transfer = _life_event(
-                on.year, name, event, corp.invest_surplus, on, event.cash_to_keep, event.id, month=on.month
+                on.year, name, event, corp.invest_surplus, on, event.cash_to_keep, event.id, event.investment, month=on.month
             )
             transfer.same_day_priority = 0.25
         else:
             transfer = _life_event(
-                on.year, name, event, corp.investments.transfer, on, event.amount, event.id, month=on.month
+                on.year, name, event, account.transfer, on, event.amount, event.id, month=on.month
             )
             transfer.same_day_priority = -5 if event.amount < 0 else 0
         return [transfer]

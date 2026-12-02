@@ -769,7 +769,7 @@ def test_unsecured_deferred_interest_post_sale_snapshot_round_trips_and_deducts_
             resumed_2028 = resumed.model.income_tax_policy.returns[2028].working_income.get(
                 "rental_eligible_interest", D(0)
             )
-            assert resumed_2028 == expected_compound
+            assert resumed_2028 == prior_2028 + expected_compound
             assert resumed.items["loc"].balance == 0.0
         continuous.model.run()
         assert_conservation(continuous.model, monthly=True)

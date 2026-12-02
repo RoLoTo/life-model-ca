@@ -6,7 +6,7 @@
 from typing import ClassVar
 
 from ..base_classes import TaxAdvantagedAccount, TaxTreatment
-from ..cash_funding import FundingQuote
+from ..cash_funding import WithdrawalBucket
 from ..deprecated_names import deprecated_arguments
 from ..ledger import FlowKind
 from ..limits import required_rmd_for_year
@@ -158,11 +158,17 @@ class TraditionalIRA(TaxAdvantagedAccount):
         year end, a simplification)."""
         return ira_basis_ratio(self.person)
 
+    def withdrawal_buckets(self, source: str):
+        if source != "pretax":
+            return ()
+        return (WithdrawalBucket(
+            2, self.balance, self.distribute, "Traditional IRA withdrawal",
+            1 - self.basis_ratio(), self.owner.early_withdrawal_penalty(1.0),
+        ),)
+
     def funding_quotes(self, when, rates):
-        fraction = 1 - ira_basis_ratio(self.owner)
-        penalty = self.owner.early_withdrawal_penalty(1.0) * fraction
-        cost = rates.deferred_cost(self.expected_growth_rate, taxable_fraction=fraction, penalty=penalty)
-        return (FundingQuote("pretax", self.balance, cost),)
+        return tuple(bucket.quote("pretax", self.expected_growth_rate, rates)
+                     for bucket in self.withdrawal_buckets("pretax"))
 
     def distribute(self, amount: float, *, source: str = "ira", penalize: bool = True) -> float:
         """Withdraw up to ``amount`` as a distribution: the pro-rata basis share is tax-free (it reduces

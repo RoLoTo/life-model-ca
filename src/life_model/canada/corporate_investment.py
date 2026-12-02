@@ -18,6 +18,7 @@ class CorporateInterestAccount(FinancialAccount):
             raise ValueError("Corporate investment balance and yield must be nonnegative")
         super().__init__(owner, float(balance))
         self.annual_yield_pct = annual_yield_pct
+        owner.interest_accounts.append(self)
         self._earned = Decimal(0)
         self._credited_on: date | None = None
         self._through = date(self.model.year, self.model.month, 1)

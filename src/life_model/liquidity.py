@@ -314,7 +314,7 @@ class LiquidityForecast:
         tax = tax if getattr(tax, "owner", None) is person else None
         self._schedule_flows(schedule, tax, cache)
         if tax is not None:
-            for entry in tax.tax_settlements():
+            for entry in tax.tax_obligations_for_owner():
                 balance = float(entry.balance - entry.amount_settled)
                 self._tax_flow(entry.settlement, balance, holds_ontario_tax)
         elif person.taxes_owed or person.tax_refund_due:
@@ -503,7 +503,10 @@ class LiquidityForecast:
             for occurrence in sorted(queued, key=lambda e: (e.stage != "pre_step", e.stage == "post_step", e.day or 1)):
                 source = getattr(occurrence, "spec_source", None)
                 pension = getattr(occurrence.event, "__self__", None)
-                if isinstance(pension, Benefit) and pension.owner is person:
+                if (
+                    isinstance(pension, Benefit) and pension.owner is person
+                    and occurrence.event_args and isinstance(occurrence.event_args[0], date)
+                ):
                     on = occurrence.event_args[0]
                     self.flows[index].append((on.day, -pension.forecast_cash(on)))
                 if source is None:

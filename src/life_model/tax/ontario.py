@@ -96,6 +96,7 @@ def income_tax(
     donations: Decimal = _ZERO,
     net_capital_gain: Decimal = _ZERO,
     amt_carryforward_available: Decimal = _ZERO,
+    death_year: bool = False,
 ) -> OntarioTax:
     """CAD estimate for the supported T1/ON428/T691 income subset."""
     rates = ontario_rates(year) if projected_rates is None else projected_rates
@@ -185,7 +186,7 @@ def income_tax(
         _ZERO,
         max(_ZERO, adjusted_taxable_income - amt_exemption) * _AMT_FEDERAL_RATE - amt_federal_credits,
     )
-    federal_amt = money(max(_ZERO, federal_minimum_amount - regular_federal))
+    federal_amt = _ZERO if death_year else money(max(_ZERO, federal_minimum_amount - regular_federal))
     federal_amt_recovery = _ZERO
     if federal_amt == _ZERO and amt_carryforward_available > _ZERO:
         recovery_room = max(_ZERO, regular_federal - federal_minimum_amount)

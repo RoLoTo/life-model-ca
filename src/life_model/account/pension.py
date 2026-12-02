@@ -307,7 +307,7 @@ class Pension(Benefit):
 
         return isinstance(account, (TraditionalIRA, Job401kAccount))
 
-    def _pay_lump_sum(self) -> None:
+    def _lump_sum_quote(self, annual: float, factor: float, age: int) -> float:
         from ..insurance.annuity import AnnuityPayoutType, calculate_annuity_factor
 
         amount = self.lump_sum_amount
@@ -315,14 +315,18 @@ class Pension(Benefit):
             rate = self.lump_sum_rate_pct
             if rate is None:
                 rate = self.model.config.insurance.pension.lump_sum_interest_rate
-            monthly = self.benefit_amount * (self.commencement_factor or 1.0) / 12
+            monthly = annual * factor / 12
             amount = monthly * calculate_annuity_factor(
-                self.person.age,
+                age,
                 rate,
                 AnnuityPayoutType.LIFE_ONLY,
                 gender=getattr(self.person, "gender", None),
                 config=self.model.config,
             )
+        return amount
+
+    def _pay_lump_sum(self) -> None:
+        amount = self._lump_sum_quote(self.benefit_amount, self.commencement_factor or 1.0, self.person.age)
         cause = f"{self.company} pension lump sum"
         if self.rollover_account is not None:
             # A direct rollover: not taxed, the money lands in the account's pre-tax money (a 401(k)'s
@@ -354,20 +358,48 @@ class Pension(Benefit):
         return 0.0
 
     def forecast_recurring_cash(self, when: date) -> float:
-        if self.owner.is_deceased or self.paid_out or self.lump_sum or not self.is_vested:
+        if not self.owner_alive_in(when) or self.paid_out:
             return 0.0
-        current = (self.model.year, self.model.month)
+        current = self.model.year, self.model.month
+        target = when.year, when.month
+        if target <= current:
+            return 0.0
         if self.commencement_factor is not None:
-            first = current
-            factor = self.commencement_factor
-        else:
-            age = self.start_age if self.start_age is not None else self.owner.retirement_age
-            first = max(current, self.owner.get_period_at_age(age))
-            factor = self.early_retirement_factor(max(age, self.owner.age_years_fractional)) * self.survivor_factor()
-        if (when.year, when.month) < first:
-            return 0.0
-        cola = (1 + self.cola_percent / 100) ** (when.year - first[0])
-        return self.benefit_amount * factor * cola / 12
+            cola = (1 + self.cola_percent / 100) ** (when.year - current[0])
+            return self.benefit_amount * self.commencement_factor * cola / 12
+
+        age = self.start_age if self.start_age is not None else self.owner.retirement_age
+        eligible = self.owner.get_period_at_age(age)
+        service = self.years_of_service
+        annual = self.benefit_amount
+        history = dict(self.salary_history)
+        job = self.sponsoring_job() if self.accrues_service else None
+        retirement = self.owner.get_period_at_age(self.owner.retirement_age)
+        year, month = current
+        while (year, month) < target:
+            if month == 12 and job is not None:
+                # Service posts at year end only when the sponsor paid in that calendar year.
+                worked = getattr(job, "_booked_year", None) == year
+                first = max((year, 1), job.start or (year, 1), current)
+                last = min((year, 12), job.end or (year, 12))
+                if worked or (not job.retired and first <= last and first < retirement and job.salary.base > 0):
+                    service += 1
+                    history[year] = job.salary.base
+                    if self.benefit_multiplier is not None:
+                        salary = self._final_average(history, self.final_average_years)
+                        annual = service * self.benefit_multiplier / 100 * salary
+            year, month = (year + 1, 1) if month == 12 else (year, month + 1)
+            if (year, month) >= eligible and service >= self.vesting_years:
+                birth_year, birth_month = self.owner.birth_year, self.owner.birth_month
+                commencement_age = year - birth_year + (month - birth_month) / 12
+                factor = self.early_retirement_factor(commencement_age) * self.survivor_factor()
+                if self.lump_sum:
+                    if (year, month) != target or self.rollover_account is not None:
+                        return 0.0
+                    return self._lump_sum_quote(annual, factor, int(commencement_age))
+                cola = (1 + self.cola_percent / 100) ** (when.year - year)
+                return annual * factor * cola / 12
+        return 0.0
 
     def pre_step(self):
         # Deposit the month's benefit and record it as ordinary (non-FICA) income once eligible.
