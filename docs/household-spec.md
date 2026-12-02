@@ -1724,6 +1724,9 @@ Builds: `Corporation`.
 | `payroll_ytd` | [CorporatePayrollYTD](#corporatepayrollytd) (optional) |  | — |  | This corporation's payroll totals before the opening month, if any. |
 | `operating_profit_ytd` | Decimal | CAD | `0` |  | Opening fiscal-year taxable operating profit to date, after eligible payroll. |
 | `active_tax_rate_pct` | Decimal (optional) | percent | — |  | Fallback combined active-business tax rate for unaccrued fiscal-year tax reserves when no corporate_income_tax event specifies a rate. |
+| `business_limit` | Decimal | CAD | `500000` |  | Annual small-business deduction limit allocated to this corporation. |
+| `prior_year_passive_income` | Decimal | CAD | `0` |  | Adjusted aggregate investment income from the preceding fiscal year, used for the federal business-limit reduction. |
+| `non_capital_losses` | map[integer → Decimal] | CAD | {} |  | Unapplied corporate non-capital loss carryforwards keyed by originating fiscal year. |
 
 ## CorporateInterestAccountSpec
 
@@ -2310,7 +2313,7 @@ Accrue a fiscal-year corporate return from operating profit and payroll.
 | `redeem_investments` | boolean |  | `False` |  | Allow redemption of corporate deposits when tax is due. |
 | `settles_on` | date |  | **required** |  | Date the corporation pays its income-tax balance. |
 | `refund_on` | date (optional) |  | — |  | Forecast assessment or refund date when a dividend refund is expected. |
-| `rate_pct` | Decimal (optional) | percent | — |  | Assumed combined corporate rate on eligible profit. Omit for the published Ontario small-business rates supported through 2027. |
+| `rate_pct` | Decimal (optional) | percent | — |  | Optional flat combined corporate rate override on active business profit. Omit to use statutory Ontario CCPC small-business, general, and passive-income rules. |
 
 ## SellPrivateSharesEvent
 

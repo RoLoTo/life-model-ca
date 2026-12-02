@@ -1402,6 +1402,9 @@ class _Builder:
             fiscal_year_end_month=spec.fiscal_year_end_month,
             shortfall_dividends_from=spec.shortfall_dividends_from,
             active_tax_rate_pct=spec.active_tax_rate_pct,
+            business_limit=spec.business_limit,
+            prior_year_passive_income=spec.prior_year_passive_income,
+            non_capital_losses=dict(spec.non_capital_losses),
         )
         corp.spec_id = spec.id
         corp.shareholder_basis = spec.shareholder_basis

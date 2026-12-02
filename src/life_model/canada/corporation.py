@@ -11,7 +11,12 @@ from ..ledger import FlowKind
 from ..lifeevents import LifeEvent
 from ..model import Event, EventKind, LifeModelAgent, snap_money
 from .corporate_investment import CorporateInterestAccount
-from .corporate_tax import noneligible_dividend_refund, ontario_ccpc_interest_tax, ontario_small_business
+from .corporate_tax import (
+    non_capital_loss_carryforward_years,
+    noneligible_dividend_refund,
+    ontario_ccpc_interest_tax,
+    ontario_ccpc_tax,
+)
 from .payroll import Pay, YearToDate, cents, monthly_pay
 
 
@@ -59,6 +64,9 @@ class Corporation(LifeModelAgent, CashFundingSource):
         fiscal_year_end_month: int = 12,
         shortfall_dividends_from: date | None = None,
         active_tax_rate_pct: Decimal | None = None,
+        business_limit: Decimal = Decimal(500000),
+        prior_year_passive_income: Decimal = Decimal(0),
+        non_capital_losses: dict[int, Decimal] | None = None,
     ):
         if opening_cash < 0:
             raise ValueError("Opening corporate cash cannot be negative")
@@ -66,6 +74,12 @@ class Corporation(LifeModelAgent, CashFundingSource):
             raise ValueError("Fiscal year-end month must be between 1 and 12")
         if active_tax_rate_pct is not None and not 0 <= active_tax_rate_pct <= 100:
             raise ValueError("Corporate active tax rate must be between 0 and 100 percent")
+        if business_limit < 0:
+            raise ValueError("Corporate business limit cannot be negative")
+        if prior_year_passive_income < 0:
+            raise ValueError("Prior-year corporate passive income cannot be negative")
+        if non_capital_losses and any(amount < 0 for amount in non_capital_losses.values()):
+            raise ValueError("Corporate non-capital loss carryforwards cannot be negative")
         super().__init__(model)
         self.name = name
         self.fiscal_year_end_month = fiscal_year_end_month
@@ -75,6 +89,14 @@ class Corporation(LifeModelAgent, CashFundingSource):
         self.shortfall_dividends_from = shortfall_dividends_from
         self.active_tax_rate_pct = active_tax_rate_pct
         self.active_tax_rates: dict[int, Decimal | None] = {}
+        self.business_limit = cents(business_limit)
+        self.passive_income_history: dict[int, Decimal] = {}
+        if prior_year_passive_income:
+            opening_fy = self.fiscal_year(date(model.start_year, model.start_month, 1))
+            self.passive_income_history[opening_fy - 1] = cents(prior_year_passive_income)
+        self.non_capital_losses: dict[int, Decimal] = {
+            year: cents(amount) for year, amount in (non_capital_losses or {}).items() if amount > 0
+        }
         self.bank = FinancialAccount(self, float(opening_cash))
         self.payables: dict[str, Payable] = {}
         self.operating_balances: dict[str, OperatingBalance] = {}
@@ -378,32 +400,65 @@ class Corporation(LifeModelAgent, CashFundingSource):
             return prior[-1][1]
         return self.active_tax_rate_pct
 
+    def prior_passive_income_for(self, fiscal_year: int) -> Decimal:
+        """Adjusted aggregate investment income from the preceding fiscal year."""
+        prior = fiscal_year - 1
+        if prior in self.passive_income_history:
+            return self.passive_income_history[prior]
+        return self.investment_interest.get(prior, Decimal(0))
+
+    def carryforward_losses_for(self, fiscal_year: int) -> dict[int, Decimal]:
+        """Unexpired non-capital losses available in ``fiscal_year`` keyed by originating fiscal year."""
+        window = non_capital_loss_carryforward_years()
+        return {
+            loss_year: amount
+            for loss_year, amount in sorted(self.non_capital_losses.items())
+            if amount > 0 and fiscal_year - window <= loss_year < fiscal_year
+        }
+
+    def available_non_capital_losses(self, fiscal_year: int) -> Decimal:
+        """Unexpired non-capital losses available in ``fiscal_year`` (20-year window)."""
+        return sum(self.carryforward_losses_for(fiscal_year).values(), Decimal(0))
+
+    def _consume_non_capital_losses(self, fiscal_year: int, used: Decimal) -> None:
+        window = non_capital_loss_carryforward_years()
+        for loss_year in [y for y in self.non_capital_losses if y < fiscal_year - window]:
+            del self.non_capital_losses[loss_year]
+        remaining = used
+        for loss_year in sorted(y for y in self.non_capital_losses if y < fiscal_year):
+            if remaining <= 0:
+                break
+            available = self.non_capital_losses[loss_year]
+            take = min(available, remaining)
+            left = available - take
+            if left > 0:
+                self.non_capital_losses[loss_year] = left
+            else:
+                del self.non_capital_losses[loss_year]
+            remaining -= take
+
+    def _assess_income_tax(self, year: int, rate_pct: Decimal | None, *, for_projection: bool = False):
+        fiscal_end = fiscal_year_end(year, self.fiscal_year_end_month)
+        fiscal_start = fiscal_year_end(year - 1, self.fiscal_year_end_month) + timedelta(days=1)
+        if for_projection and rate_pct is None and fiscal_start < date(2025, 1, 1):
+            fiscal_start, fiscal_end = date(2027, 1, 1), date(2027, 12, 31)
+        return ontario_ccpc_tax(
+            self.operating_profit.get(year, Decimal(0)),
+            self.investment_interest.get(year, Decimal(0)),
+            start=fiscal_start,
+            end=fiscal_end,
+            gifts=self.charitable_gifts.get(year, Decimal(0)),
+            available_non_capital_losses=self.available_non_capital_losses(year),
+            prior_year_passive_income=self.prior_passive_income_for(year),
+            business_limit=self.business_limit,
+            active_rate_override_pct=rate_pct,
+        )
+
     def _projected_income_tax(self, year: int) -> Decimal:
         """Unaccrued active-business and passive-interest corporate tax for ``year``."""
         if f"income-tax:{year}" in self.payables:
             return Decimal(0)
-        operating_profit = self.operating_profit.get(year, Decimal(0))
-        interest = self.investment_interest.get(year, Decimal(0))
-        if operating_profit <= 0 and interest <= 0:
-            return Decimal(0)
-        gifts = self.charitable_gifts.get(year, Decimal(0))
-        gift_deduction = min(gifts, cents(max(Decimal(0), operating_profit + interest) * Decimal(".75")))
-        investment_gifts = min(gift_deduction, max(Decimal(0), interest + min(Decimal(0), operating_profit)))
-        taxable = max(Decimal(0), operating_profit - (gift_deduction - investment_gifts))
-        tax = Decimal(0)
-        if taxable:
-            rate_pct = self._active_tax_rate_for(year)
-            if rate_pct is not None:
-                tax += cents(taxable * rate_pct / 100)
-            else:
-                fiscal_end = fiscal_year_end(year, self.fiscal_year_end_month)
-                fiscal_start = fiscal_year_end(year - 1, self.fiscal_year_end_month) + timedelta(days=1)
-                if not date(2025, 1, 1) <= fiscal_start <= fiscal_end <= date(2027, 12, 31):
-                    fiscal_start, fiscal_end = date(2027, 1, 1), date(2027, 12, 31)
-                tax += ontario_small_business(taxable, start=fiscal_start, end=fiscal_end).total
-        if interest:
-            tax += ontario_ccpc_interest_tax(interest - investment_gifts, operating_profit).total
-        return tax
+        return self._assess_income_tax(year, self._active_tax_rate_for(year), for_projection=True).total
 
     def dividend_capacity(self, on: date, *, redeem_investments: bool = True) -> Decimal:
         """Liquid assets available for a dividend after known payables and unaccrued active and passive tax."""
@@ -529,35 +584,40 @@ class Corporation(LifeModelAgent, CashFundingSource):
         if on != fiscal_end:
             raise ValueError("Corporate tax must accrue on the corporation's fiscal year-end")
         fiscal_start = fiscal_year_end(on.year - 1, self.fiscal_year_end_month) + timedelta(days=1)
-        operating_profit = self.operating_profit.get(on.year, Decimal(0))
-        interest = self.investment_interest.get(on.year, Decimal(0))
-        # Gifts reduce taxable income up to 75% of net income (s. 110.1); unused gifts are not carried
-        # forward. The deduction reduces income taxed at the investment rate before active income.
-        gifts = self.charitable_gifts.get(on.year, Decimal(0))
-        gift_deduction = min(gifts, cents(max(Decimal(0), operating_profit + interest) * Decimal(".75")))
-        investment_gifts = min(gift_deduction, max(Decimal(0), interest + min(Decimal(0), operating_profit)))
-        taxable = max(Decimal(0), operating_profit - (gift_deduction - investment_gifts))
+        prior_passive = self.prior_passive_income_for(on.year)
+        assessment = self._assess_income_tax(on.year, rate_pct)
+        tax = assessment.total
+        refundable = assessment.refundable
         jurisdictions = {}
         if rate_pct is None:
-            calculation = ontario_small_business(taxable, start=fiscal_start, end=fiscal_end)
-            tax = calculation.total
-            jurisdictions = {"federal_cad": str(calculation.federal), "ontario_cad": str(calculation.ontario)}
-        else:
-            tax = cents(taxable * rate_pct / 100)
-        refundable = Decimal(0)
-        if interest:
-            passive = ontario_ccpc_interest_tax(interest - investment_gifts, operating_profit)
-            tax += passive.total
-            refundable = passive.refundable
             jurisdictions.update(
-                interest_cad=str(interest),
-                taxable_interest_cad=str(passive.taxable_interest),
-                interest_federal_cad=str(passive.federal),
-                interest_ontario_cad=str(passive.ontario),
+                federal_cad=str(assessment.active_federal),
+                ontario_cad=str(assessment.active_ontario),
+                federal_business_limit_cad=str(assessment.federal_business_limit),
+                ontario_business_limit_cad=str(assessment.ontario_business_limit),
+                prior_year_passive_income_cad=str(prior_passive),
+            )
+        if assessment.passive_income:
+            jurisdictions.update(
+                interest_cad=str(assessment.passive_income),
+                taxable_interest_cad=str(assessment.taxable_interest),
+                interest_federal_cad=str(assessment.interest_federal),
+                interest_ontario_cad=str(assessment.interest_ontario),
                 nerdtoh_added_cad=str(refundable),
             )
+        gifts = self.charitable_gifts.get(on.year, Decimal(0))
         if gifts:
-            jurisdictions.update(charitable_gifts_cad=str(gifts), gift_deduction_cad=str(gift_deduction))
+            jurisdictions.update(charitable_gifts_cad=str(gifts), gift_deduction_cad=str(assessment.gift_deduction))
+        self.passive_income_history[on.year] = assessment.passive_income
+        self._consume_non_capital_losses(on.year, assessment.non_capital_loss_used)
+        if assessment.non_capital_loss_created:
+            self.non_capital_losses[on.year] = assessment.non_capital_loss_created
+            jurisdictions["non_capital_loss_created_cad"] = str(assessment.non_capital_loss_created)
+        if assessment.non_capital_loss_used:
+            jurisdictions["non_capital_loss_used_cad"] = str(assessment.non_capital_loss_used)
+        carryforward_total = sum(self.non_capital_losses.values(), Decimal(0))
+        if carryforward_total:
+            jurisdictions["non_capital_loss_carryforward_cad"] = str(carryforward_total)
         pool = self.nerdtoh + refundable
         refund = Decimal(0) if defer_dividend_refund else self._dividend_refund_amount(on, refund_on, pool)
         key = f"income-tax:{on.year}"
@@ -571,7 +631,7 @@ class Corporation(LifeModelAgent, CashFundingSource):
             "income_tax",
             on,
             reference=key,
-            taxable_income_cad=str(taxable),
+            taxable_income_cad=str(assessment.taxable_income),
             amount_cad=str(tax),
             fiscal_start=fiscal_start.isoformat(),
             fiscal_end=fiscal_end.isoformat(),

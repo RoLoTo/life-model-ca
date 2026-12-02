@@ -227,6 +227,9 @@ class _Extractor:
                     payroll_ytd=s.CorporatePayrollYTD(**asdict(prior)) if prior is not None else None,
                     operating_profit_ytd=corp.operating_profit.get(fiscal_year, Decimal(0)),
                     active_tax_rate_pct=corp.inherited_active_tax_rate(opening),
+                    business_limit=corp.business_limit,
+                    prior_year_passive_income=corp.prior_passive_income_for(fiscal_year),
+                    non_capital_losses=corp.carryforward_losses_for(fiscal_year),
                 )
             )
         return _sorted(entries)

@@ -4120,6 +4120,21 @@ class CorporationSpec(SpecModel):
         le=100,
         unit="percent",
     )
+    business_limit: CashAmount = spec_field(
+        Decimal(500000),
+        description="Annual small-business deduction limit allocated to this corporation.",
+        unit="CAD",
+    )
+    prior_year_passive_income: CashAmount = spec_field(
+        Decimal(0),
+        description="Adjusted aggregate investment income from the preceding fiscal year, used for the federal business-limit reduction.",
+        unit="CAD",
+    )
+    non_capital_losses: dict[Year, CashAmount] = spec_field(
+        default_factory=dict,
+        description="Unapplied corporate non-capital loss carryforwards keyed by originating fiscal year.",
+        unit="CAD",
+    )
 
 
 # --- Events --------------------------------------------------------------------------------------
@@ -4533,7 +4548,7 @@ class CorporateIncomeTaxEvent(CorporateEvent):
     )
     rate_pct: Decimal | None = spec_field(
         None,
-        description="Assumed combined corporate rate on eligible profit. Omit for the published Ontario small-business rates supported through 2027.",
+        description="Optional flat combined corporate rate override on active business profit. Omit to use statutory Ontario CCPC small-business, general, and passive-income rules.",
         ge=0,
         le=100,
         unit="percent",
@@ -4546,8 +4561,8 @@ class CorporateIncomeTaxEvent(CorporateEvent):
             raise ValueError("Corporate income tax settles after the fiscal year-end")
         if self.refund_on is not None and self.refund_on <= on:
             raise ValueError("The dividend refund assessment date must follow fiscal year-end")
-        if not 2026 <= on.year <= 2027 and self.rate_pct is None:
-            raise ValueError("An explicit corporate tax rate assumption is required outside supported fiscal years")
+        if on.year < 2026 and self.rate_pct is None:
+            raise ValueError("An explicit corporate tax rate assumption is required before the 2026 fiscal year")
         return self
 
 
