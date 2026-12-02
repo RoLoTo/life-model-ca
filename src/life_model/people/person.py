@@ -511,12 +511,12 @@ class Person(LifeModelAgent):
 
         Use ``liabilities`` for the complete collection, including mortgages.
         """
-        return [*self.car_loans, *self.credit_cards, *self.student_loans, *self.home_equity_lines]
+        return [debt for debt in self.liabilities if debt.housing_bill_asset is None]
 
     @property
     def liabilities(self) -> list["Liability"]:
         """All registered liabilities owed by this person, including mortgages."""
-        return [*self.all_debts, *self.model.registries.mortgages.get_items(self)]
+        return sorted(self.model.registries.liabilities.get_items(self), key=lambda debt: debt.bill_order)
 
     @property
     def outstanding_debt_balance(self) -> float:
@@ -1230,13 +1230,7 @@ class Person(LifeModelAgent):
 
             cap = None if max_gross is None else Decimal(str(snap_money(max_gross)))
             return draw_registered_cash_after_withholding(self, amount, max_gross=cap)
-        draw = amount if max_gross is None else min(amount, max(0.0, max_gross))
-        return self._draw_to_bank(
-            [(account, account.distribute) for account in self.canadian_deferred],
-            draw,
-            FlowKind.WITHDRAWAL,
-            "Canadian registered withdrawal",
-        )
+        return self.draw_cash_source("canadian_deferred", amount, max_reduction=max_gross)
 
     def withdraw_from_tax_free_accounts(self, amount: float) -> float:
         return self.draw_cash_source("tax_free", amount)
@@ -2136,6 +2130,8 @@ class Person(LifeModelAgent):
         # Non-registry financial accounts (brokerage, IRAs, HSA, 401k) reference ``person`` directly.
         for acct in self._owned_financial_agents():
             acct.person = inheritor
+        for debt in self.liabilities:
+            debt.person = inheritor
         # Registry-backed items: move the registry entry and update the owner reference.
         for reg in self.model.registries.iter_registries():
             for item in list(reg.get_items(self)):
@@ -2274,6 +2270,7 @@ class Person(LifeModelAgent):
             benefit.remove()
         for grant in list(self.private_option_grants):
             grant.remove()
+        self.model.registries.liabilities.clear(self)
         # Drop the deceased from their family so no tax unit is built for them.
         if self in self.family.members:
             self.family.members.remove(self)

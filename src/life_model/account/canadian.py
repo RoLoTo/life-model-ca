@@ -201,22 +201,13 @@ def draw_registered_cash_after_withholding(owner, amount: float, *, max_gross: D
         cap = max(D(0), max_gross.quantize(D(".01"), rounding=ROUND_DOWN))
         remaining_gross = cap if remaining_gross is None else min(remaining_gross, cap)
     received = D(0)
-    for account in owner.canadian_deferred:
+    for account in owner.accounts_for_draw("canadian_deferred"):
         if received >= target or (remaining_gross is not None and remaining_gross <= 0):
             break
-        available = _whole_cent_balance(account)
+        net, gross = account.draw_cash_with_withholding(target - received, on, remaining_gross)
+        received += net
         if remaining_gross is not None:
-            available = min(available, remaining_gross)
-        if available <= 0:
-            continue
-        exempt = account.remaining_minimum(on.year)
-        gross = cash_draw_for_target(target - received, available, exempt)
-        if gross:
-            withheld = lump_sum_withholding(gross, exempt)
-            _credit_registered_cash(account, None, on, gross, withheld)
-            received += gross - withheld
-            if remaining_gross is not None:
-                remaining_gross -= gross
+            remaining_gross -= gross
     return float(received)
 
 
@@ -417,6 +408,24 @@ class CanadianRetirementAccount(TaxAdvantagedAccount):
         return "RRIF" if self.rrif_since is not None else "RRSP"
 
     allocation_timings = ()
+    draw_source = "canadian_deferred"
+    draw_cause = "Canadian registered withdrawal"
+
+    def draw_cash(self, amount: float) -> float:
+        return self.distribute(amount)
+
+    def draw_cash_with_withholding(
+        self, amount: Decimal, on: date, max_gross: Decimal | None,
+    ) -> tuple[Decimal, Decimal]:
+        available = _whole_cent_balance(self)
+        if max_gross is not None:
+            available = min(available, max_gross)
+        exempt = self.remaining_minimum(on.year)
+        gross = cash_draw_for_target(amount, available, exempt)
+        withholding = lump_sum_withholding(gross, exempt)
+        if gross:
+            _credit_registered_cash(self, None, on, gross, withholding)
+        return gross - withholding, gross
 
     def contribute(self, amount: float, **kwargs) -> float:
         if amount > 0:

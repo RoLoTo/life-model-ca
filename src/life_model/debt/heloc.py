@@ -31,6 +31,7 @@ class HomeEquityLine(RevolvingDebt):
     from the proceeds when the home is sold.
     """
 
+    bill_order = 3
     REGISTRY = "home_equity_lines"
 
     def __init__(

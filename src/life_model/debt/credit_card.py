@@ -42,6 +42,7 @@ class RevolvingDebt(Liability):
     """
 
     #: The registry (``model.registries.<name>``) the debt is listed in.
+    bill_order = 1
     REGISTRY = "credit_cards"
     balance: float = 0.0
 

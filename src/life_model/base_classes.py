@@ -956,7 +956,7 @@ class Benefit(LifeModelAgent, ABC):
         """Net payment at a dated payment event."""
         return 0.0
 
-    def forecast_recurring_cash(self) -> float:
+    def forecast_recurring_cash(self, when: date) -> float:
         """Monthly cash from streams paid in the regular pre-step."""
         return 0.0
 

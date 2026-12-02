@@ -211,6 +211,7 @@ class ModelRegistries:
     def __init__(self):
         # Account ownership is updated by FinancialAccount.person, including estate transfers.
         self.accounts = PersonRegistry()
+        self.liabilities = PersonRegistry()
         self.benefits = PersonRegistry()
         self.private_option_grants = PersonRegistry()
         self.corporations = PersonRegistry()
@@ -254,6 +255,7 @@ class ModelRegistries:
             registry.clear(owner)
         self.trusts.clear(owner)
         self.accounts.clear(owner)
+        self.liabilities.clear(owner)
         self.benefits.clear(owner)
         self.private_option_grants.clear(owner)
 

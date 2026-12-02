@@ -124,17 +124,52 @@ def test_pension_tax_is_separate_for_each_configured_owner():
     second["canadian_pensions"][0]["monthly_amount"] = 600
     spec["people"].append(second)
     settings = spec["meta"]["ontario_retirement_tax"]
-    spec["meta"]["ontario_retirement_tax"] = [
-        {**settings, "owner": "owner"}, {**settings, "owner": "other"}
-    ]
+    spec["meta"]["ontario_retirement_tax"] = [{**settings, "owner": "owner"}, {**settings, "owner": "other"}]
     from life_model.spec import spec_from_model
 
     for person in spec["people"]:
-        person["accounts"].extend([
-            {"kind": "pension", "id": f"{person['id']}-db-{index}", "company": f"Sponsor {index}",
-             "vesting_years": 0, "benefit_annual": index * 1200, "start_age": 65}
-            for index in (1, 2)
-        ])
+        person["accounts"].extend(
+            [
+                {
+                    "kind": "pension",
+                    "id": f"{person['id']}-db-{index}",
+                    "company": f"Sponsor {index}",
+                    "vesting_years": 0,
+                    "benefit_annual": index * 1200,
+                    "start_age": 65,
+                }
+                for index in (1, 2)
+            ]
+        )
+    original_room = {"owner": 3000, "other": 1000}
+    for person in spec["people"]:
+        ident = person["id"]
+        room = original_room[ident]
+        person["rrsp_room"] = {"available": room, "deduction_limits": {2027: room}}
+        for index in (1, 2):
+            account = f"{ident}-rrsp-{index}"
+            person["accounts"].append(
+                {
+                    "kind": "rrsp",
+                    "id": account,
+                    "balance": 0,
+                    "growth_pct": 0,
+                    "owner_birth": "1962-09-01",
+                    "convert_at_maturity": False,
+                }
+            )
+            spec["events"].append(
+                {
+                    "id": f"contribute-{account}",
+                    "person": ident,
+                    "action": "rrsp_contribute",
+                    "bank": person["accounts"][0]["id"],
+                    "account": account,
+                    "amount": room // 4,
+                    "deduction_year": 2027,
+                    "at": at(2027, 10, index),
+                }
+            )
     model = build(spec)
     assert all(len(person.benefits) == 3 for person in model.household.people.values())
     replay = build(spec_from_model(model).model_dump(mode="json", exclude_none=True))
@@ -143,5 +178,11 @@ def test_pension_tax_is_separate_for_each_configured_owner():
     returns = {(row["owner_spec_id"], row["year"]): row for row in result.canadian_tax_returns}
     assert D(returns["owner", 2027]["cpp_retirement"]) == 2000
     assert D(returns["other", 2027]["cpp_retirement"]) == 1200
-    assert D(returns["owner", 2027]["income"]) == 3200
-    assert D(returns["other", 2027]["income"]) == 2400
+    assert D(returns["owner", 2027]["income"]) == 1700
+    assert D(returns["other", 2027]["income"]) == 1900
+    for ident, person in model.household.people.items():
+        first, second = person.canadian_deferred
+        assert first.room is second.room
+        assert first.room.available == original_room[ident] / 2
+        assert first.balance == second.balance == original_room[ident] / 4
+        assert model.tax_policy_for(person).rrsp_deductions[2027] == original_room[ident] / 2

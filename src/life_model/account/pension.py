@@ -3,6 +3,7 @@
 # Use of this source code is governed by an MIT license:
 # https://github.com/sw23/life-model/blob/main/LICENSE
 import html
+from datetime import date
 from typing import TYPE_CHECKING, ClassVar
 
 from ..base_classes import Benefit
@@ -352,8 +353,21 @@ class Pension(Benefit):
             return self.benefit_amount * (self.commencement_factor if self.commencement_factor is not None else 1.0)
         return 0.0
 
-    def forecast_recurring_cash(self) -> float:
-        return self.get_annual_benefit() / 12 if self.commencement_factor is not None and not self.paid_out else 0.0
+    def forecast_recurring_cash(self, when: date) -> float:
+        if self.owner.is_deceased or self.paid_out or self.lump_sum or not self.is_vested:
+            return 0.0
+        current = (self.model.year, self.model.month)
+        if self.commencement_factor is not None:
+            first = current
+            factor = self.commencement_factor
+        else:
+            age = self.start_age if self.start_age is not None else self.owner.retirement_age
+            first = max(current, self.owner.get_period_at_age(age))
+            factor = self.early_retirement_factor(max(age, self.owner.age_years_fractional)) * self.survivor_factor()
+        if (when.year, when.month) < first:
+            return 0.0
+        cola = (1 + self.cola_percent / 100) ** (when.year - first[0])
+        return self.benefit_amount * factor * cola / 12
 
     def pre_step(self):
         # Deposit the month's benefit and record it as ordinary (non-FICA) income once eligible.

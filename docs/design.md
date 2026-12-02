@@ -28,7 +28,8 @@ the interface, including its own valuation and growth, and a home held at the ho
 
 ### `Liability`
 
-A liability has a balance, an interest rate and an after-tax cost that reflects its deductible share. Its interface is `service_month()`, `prepay_capacity(when)`, `prepay(amount, when, payer=)` and `payoff_amount(when)`. The payer defaults to the borrower and can use their own or joint spendable bank accounts. The lender's prepayment privilege determines capacity, with no lender cap on a credit line up to its payoff amount. Amortizing loans and revolving credit share this interface. A credit line secured by an asset has a credit limit and a link to that asset. Every contracted liability, including mortgages, appears in `Person.liabilities`. Debt
+A liability has a balance, an interest rate and an after-tax cost that reflects its deductible share. Its interface is `service_month()`, `prepay_capacity(when)`, `prepay(amount, when, payer=)` and `payoff_amount(when)`. The payer defaults to the borrower and can use their own or joint spendable bank accounts. The lender's prepayment privilege determines capacity, with no lender cap on a credit line up to its payoff amount. Amortizing loans and revolving credit share this interface. A credit line secured by an asset has a credit limit and a link to that asset. The base registers every contracted liability, including mortgages, with its
+borrower in `Person.liabilities`. Debt
 service partitions monthly payments by their billing asset. This keeps the mortgage charge, insurance
 and rental-interest treatment in their original order and uses the same servicing code when the
 last day of the month is a rental sale closing.
@@ -112,8 +113,8 @@ other taxpayers' billed and terminal obligations.
   Pay already booked before an event remains available in that month. New salaries and pay
   changes arrive before the month's bills. Self-employment uses current base receipts less expenses.
   Corporate salary uses scheduled payroll inputs and local year-to-date totals. Canadian pensions
-  use their scheduled dates and indexation. Other defined-benefit pensions already in pay continue
-  at their current rate.
+  use their scheduled dates and indexation. Vested defined-benefit income starts at its modeled
+  eligibility month with the currently accrued entitlement, commencement adjustment and COLA.
 - **Replacement cash:** `cash_allocation.liquidity.price_replacement_cash` optionally
   extends the forecast through the lookahead window for discretionary liability payments.
   Cash for a projected gap is protected unless the household's withdrawal sequence can
@@ -136,7 +137,7 @@ other taxpayers' billed and terminal obligations.
   base. For cash-sized purchases, estimate maximum financing consistent with the minimum down
   payment. The forecast omits closing cash, implicit mortgage insurance for future purchases,
   future home sales and rental conversions, new credit draws, general escalators, bonuses,
-  Social Security and new non-Canadian pension starts. Mortgage payoff funding reserves enough
+  Social Security, annuities and new defined-benefit vesting. Mortgage payoff funding reserves enough
   for the settlement floor after applying direct replacement and any remaining credit. If later
   obligations require cash above that floor, the forecast also reserves the entire unreplaced payoff
   because settlement uses available bank cash before drawing on the bridge. Credit committed to
@@ -176,8 +177,7 @@ The code doesn't follow these principles yet in the following ways. Remove an en
   and Ontario estate returns need separate rules.
 - The pretax and Roth waterfall still groups several product-specific draw paths. Replacement-cash
   pricing sorts estimated costs within each tier and can differ from per-account execution order.
-- Annuity and Social Security scheduling use their respective product agents. New employer pension
-  starts are absent from the liquidity forecast.
+- Annuity and Social Security scheduling use their respective product agents.
 - A started Ontario rental and a funded option exercise awaiting tax recognition still need the
   original scenario replay to reconstruct their opening tax and asset state.
 

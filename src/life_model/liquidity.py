@@ -342,7 +342,6 @@ class LiquidityForecast:
             getattr(job, "spec_id", None) or id(job): _JobPay.current(job) for job in person.jobs if not job.retired
         }
         retires = person.get_period_at_age(person.retirement_age)
-        pension_cash = sum(benefit.forecast_recurring_cash() for benefit in person.benefits)
         contributed = {}
         base_spending = spending.month_base()
         category_costs = {
@@ -354,8 +353,9 @@ class LiquidityForecast:
             year, month = period
             gross, net = _wages(jobs, retires, period) if jobs else (0.0, 0.0)
             flows = list(self.flows.get(index, ()))
-            if net or pension_cash:
-                flows.append((0, -net - pension_cash))
+            benefit_cash = sum(benefit.forecast_recurring_cash(date(year, month, 1)) for benefit in person.benefits)
+            if net or benefit_cash:
+                flows.append((0, -net - benefit_cash))
             stopped = {}
             jobs_changed = False
             for day, source in self.changes.get(index, ()):

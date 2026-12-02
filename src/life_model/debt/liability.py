@@ -22,11 +22,31 @@ if TYPE_CHECKING:
 class Liability(LifeModelAgent, ABC):
     """A debt with a booked balance and cash-funded optional prepayments."""
 
-    person: "Person"
     yearly_interest_rate: float
     _prepayment_kind = FlowKind.DEBT_SERVICE
     _prepayment_cause = "debt prepayment"
     allocation_timings = ("month_end",)
+    bill_order = 0
+
+    @property
+    def person(self) -> "Person | None":
+        return getattr(self, "_borrower", None)
+
+    @person.setter
+    def person(self, owner: "Person | None") -> None:
+        previous = self.person
+        if previous is owner:
+            return
+        if previous is not None:
+            previous.model.registries.liabilities.unregister(previous, self)
+        self._borrower = owner
+        if owner is not None:
+            owner.model.registries.liabilities.register(owner, self)
+
+    def remove(self):
+        if self.person is not None:
+            self.person.model.registries.liabilities.unregister(self.person, self)
+        super().remove()
 
     @property
     @abstractmethod

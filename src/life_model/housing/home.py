@@ -723,6 +723,7 @@ class Mortgage(Loan):
     STATS_OWNED = frozenset({"stat_mortgage_principal"})
     _prepayment_kind = FlowKind.HOUSING
     _prepayment_cause = "mortgage prepayment"
+    bill_order = 4
 
     @deprecated_arguments(
         {**{k: v for k, v in LOAN_RENAMES.items() if k != "person"}, "start_date": "start_year"},
@@ -1362,11 +1363,12 @@ class Mortgage(Loan):
         self.principal = 0.0
         self.rental_eligible_principal = 0.0
         self.model.registries.mortgages.unregister(self.person, self)
+        self.model.registries.liabilities.unregister(self.person, self)
 
     def _attach(self, person: Person) -> None:
         """Bind this mortgage to its owner and register it as a model agent."""
-        self.person = person
         LifeModelAgent.__init__(self, person.model)
+        self.person = person
         self._apply_origination((self.model.year, self.model.month))
         if self.model.current_stage is not None or self.model.period > 0:
             self.interest_paid_this_year = 0.0  # taken out mid-run: this year's payments accumulate

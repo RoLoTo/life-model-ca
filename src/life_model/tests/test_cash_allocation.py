@@ -820,6 +820,21 @@ class TestLiquidityReview(unittest.TestCase):
         built.model.step()
         return allocations(built)[0].details
 
+    def test_liquidity_counts_each_vested_employer_pension_at_commencement(self):
+        raw = self.raw()
+        self.rrsp(raw, month=5)
+        before = self.first(raw)["liquidity_reserve"]
+        person = raw["people"][0]
+        person["accounts"].extend([
+            {
+                "id": f"pension-{index}", "kind": "pension", "company": f"Sponsor {index}",
+                "benefit_annual": 6000, "vesting_years": 0, "start_age": 40.25,
+            }
+            for index in (1, 2)
+        ])
+        # April and May each receive two payments before the May obligation.
+        self.assertEqual(self.first(raw)["liquidity_reserve"], before - 2000)
+
     def test_replacement_quotes_protect_future_ordinary_bills(self):
         raw = ontario(inputs(order=["home"], targets=[{"id": "home"}], cash_floor=85000,
                              liquidity={"lookahead_months": 3}))

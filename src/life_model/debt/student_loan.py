@@ -34,6 +34,8 @@ class StudentLoanRepaymentPlan(Enum):
 
 
 class StudentLoan(Loan):
+    bill_order = 2
+
     @deprecated_arguments(
         LOAN_RENAMES,
         positional=(
