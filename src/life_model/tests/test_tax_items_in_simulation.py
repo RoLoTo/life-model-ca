@@ -108,6 +108,19 @@ class TestAppreciatedStockGift(unittest.TestCase):
         self.assertEqual(pat.charitable_property_carryforwards, [(2024, 10000)])
         self.assertEqual(check_model(model), [])
 
+    def test_stock_gift_decrements_lot_units(self):
+        model = _model(2024, checks="strict")
+        pat = _person(model, "Pat")
+        _job(pat, 100000)
+        brokerage = BrokerageAccount(pat, company="Example Brokerage", balance=0, growth_pct=0, dividend_yield_pct=0)
+        brokerage.deposit_with_basis(50000, 10000, acquired_year=2015, security="VTI", units=250)
+        Donation(pat, "Food Bank", annual_amount=40000, donation_type=DonationType.STOCK)
+        model.step_year()
+        self.assertAlmostEqual(brokerage.balance, 10000)
+        self.assertAlmostEqual(brokerage.cost_basis, 2000)
+        self.assertAlmostEqual(brokerage.units_of("VTI"), 50)
+        self.assertEqual(check_model(model), [])
+
     def test_shares_held_under_a_year_are_not_given_in_kind(self):
         """The in-kind gift uses the sale's twelve-month test, not the calendar year."""
         model = _model(2024)

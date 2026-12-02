@@ -237,6 +237,19 @@ class BrokerageAccount(Investment):
                 if lot.security == security and lot.value > 1e-9 and lot.units is not None and lot.units > 0:
                     lot.cost_basis = lot.units * acb_per_unit
 
+    def _consume_canadian_security_pool(
+        self, security: str, pool_units: float, pool_acb: float, units_disposed: float
+    ) -> float:
+        """Consume ``units_disposed`` at pooled ACB and rebalance remaining lots across owner accounts."""
+        if pool_units <= 0:
+            raise ValueError(f"Cannot compute pooled ACB for security {security!r} with zero units")
+        acb_per_unit = pool_acb / pool_units
+        basis_used = units_disposed * acb_per_unit
+        remaining_units = max(0.0, pool_units - units_disposed)
+        remaining_acb = max(0.0, pool_acb - basis_used)
+        self._rebalance_canadian_security_pool(security, remaining_units, remaining_acb)
+        return basis_used
+
     def balance_of(self, security: str | None = None) -> float:
         """Current market value of the whole account, or of one ``security`` within it."""
         if security is None:
@@ -533,7 +546,6 @@ class BrokerageAccount(Investment):
             pool_units, pool_acb = self._canadian_security_pool(sec)
             if pool_units <= 0:
                 raise ValueError(f"Cannot compute pooled ACB for security {sec!r} with zero units")
-            acb_per_unit = pool_acb / pool_units
             total_units_sold = 0.0
             total_proceeds = 0.0
             for lot in sec_lots:
@@ -544,15 +556,12 @@ class BrokerageAccount(Investment):
                     lot.units -= units_sold
                 total_units_sold += units_sold
                 total_proceeds += take
-            basis_used = total_units_sold * acb_per_unit
+            basis_used = self._consume_canadian_security_pool(sec, pool_units, pool_acb, total_units_sold)
             gain = total_proceeds - basis_used
             if all(self._is_long_term(lot) for lot in sec_lots):
                 long_term_gain += gain
             else:
                 short_term_gain += gain
-            remaining_units = max(0.0, pool_units - total_units_sold)
-            remaining_acb = max(0.0, pool_acb - basis_used)
-            self._rebalance_canadian_security_pool(sec, remaining_units, remaining_acb)
 
         self.lots = [lot for lot in self.lots if lot.value > 1e-9]
         return actual_withdrawal, long_term_gain, short_term_gain
@@ -560,25 +569,65 @@ class BrokerageAccount(Investment):
     def transfer_long_term_in_kind(self, amount: float) -> float:
         """Give up to ``amount`` of long-term lots away in kind (a charitable gift of appreciated shares):
         the lots leave the account without a sale, so no gain is realized. The most appreciated lots (by
-        gain per dollar) go first. Returns the market value transferred; nothing is posted (the caller
-        posts the gift)."""
+        gain per dollar) go first. Under Canadian pooled ACB, named securities are ranked and relieved at
+        their taxpayer-wide pooled ACB across all of the owner's taxable brokerage accounts. Returns the
+        market value transferred; nothing is posted (the caller posts the gift)."""
         if amount <= 0:
             return 0.0
-        candidates = sorted(
-            (lot for lot in self.lots if self._is_long_term(lot) and lot.value > 0),
-            key=lambda lot: -(lot.gain / lot.value),
-        )
-        remaining = amount
+        eligible = [lot for lot in self.lots if self._is_long_term(lot) and lot.value > 0]
+        total_eligible = sum(lot.value for lot in eligible)
+        actual_transfer = min(amount, total_eligible, self.balance)
+        if actual_transfer <= 0 or total_eligible <= 0:
+            return 0.0
+
+        use_canadian_pool = self._uses_canadian_pooled_acb()
+        pools: dict[str, tuple[float, float]] = {}
+        if use_canadian_pool:
+            for lot in eligible:
+                if lot.security is not None and lot.security not in pools:
+                    pool_units, pool_acb = self._canadian_security_pool(lot.security)
+                    if pool_units <= 0:
+                        raise ValueError(f"Cannot compute pooled ACB for security {lot.security!r} with zero units")
+                    pools[lot.security] = (pool_units, pool_acb)
+
+            def gain_per_dollar(lot: TaxLot) -> float:
+                if lot.security is None:
+                    return lot.gain / lot.value
+                pool_units, pool_acb = pools[lot.security]
+                acb_per_unit = pool_acb / pool_units
+                return (lot.value - (lot.units or 0.0) * acb_per_unit) / lot.value
+        else:
+
+            def gain_per_dollar(lot: TaxLot) -> float:
+                return lot.gain / lot.value
+
+        candidates = sorted(eligible, key=lambda lot: -gain_per_dollar(lot))
+        remaining = actual_transfer
+        units_by_security: dict[str, float] = {}
         for lot in candidates:
             if remaining <= 0:
                 break
             take = min(remaining, lot.value)
-            lot.cost_basis -= lot.cost_basis * (take / lot.value)
+            frac = take / lot.value
             lot.value -= take
+            units_taken = 0.0
+            if lot.units is not None:
+                units_taken = lot.units * frac
+                lot.units -= units_taken
+            if use_canadian_pool and lot.security is not None:
+                units_by_security[lot.security] = units_by_security.get(lot.security, 0.0) + units_taken
+            else:
+                lot.cost_basis -= lot.cost_basis * frac
             remaining -= take
+
+        if use_canadian_pool:
+            for sec, units_taken in units_by_security.items():
+                pool_units, pool_acb = pools[sec]
+                self._consume_canadian_security_pool(sec, pool_units, pool_acb, units_taken)
+
         self.lots = [lot for lot in self.lots if lot.value > 1e-9]
-        given = amount - remaining
-        self.balance -= given
+        given = actual_transfer - remaining
+        self.balance = max(0.0, self.balance - given)
         return given
 
     def preview_gain(self, amount: float, *, security: str | None = None) -> tuple[float, float]:

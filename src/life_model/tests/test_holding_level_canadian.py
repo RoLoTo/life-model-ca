@@ -227,6 +227,254 @@ def test_ontario_pooled_acb_identical_property_across_accounts_and_sequential_sa
     assert abs(sum(lot.cost_basis for lot in extracted_lots) - 8000.0) < 1e-4
 
 
+def test_ontario_in_kind_transfer_uses_pooled_acb_decrements_units_and_preserves_conservation():
+    """In-kind long-term transfers under OntarioRetirementPolicy relieve identical-property pooled ACB
+    across accounts, decrement lot units consistently, leave unrelated/short-term holdings intact, and
+    preserve basis for subsequent sales under strict monthly conservation."""
+    from life_model.ledger import FlowKind
+    from life_model.lifeevents import LifeEvent
+
+    def make_spec(accounts, events):
+        spec = pension_scenario("2026-01", "1971-01", 55)
+        spec["meta"]["start_year"] = 2026
+        spec["meta"]["end_year"] = 2026
+        spec["meta"]["ontario_retirement_tax"].update(
+            freeze_2026=True,
+            freeze_after=None,
+            settlement_dates={2026: "2027-04-30"},
+        )
+        owner = spec["people"][0]
+        owner["spending"] = {"amount_annual": 0, "growth_pct": 0}
+        owner["accounts"] = accounts
+        spec["events"] = events
+        return spec
+
+    # 1. Partial transfer from brok-a (100u XEQT @ $60 ACB + 100u VFV @ $90 ACB) while brok-b holds
+    # 100u XEQT @ $100 ACB. Pooled XEQT ACB is $80/u (20% gain) vs VFV $90/u (10% gain), so XEQT
+    # transfers first, VFV stays untouched, and a later sale from brok-b realizes $1,000 gain.
+    partial_spec = make_spec(
+        [
+            {"kind": "bank", "id": "bank", "balance": 10000, "interest_pct": 0, "primary": True},
+            {
+                "kind": "brokerage",
+                "id": "brok-a",
+                "lots": [
+                    {
+                        "value": 10000,
+                        "cost_basis": 6000,
+                        "acquired_year": 2020,
+                        "acquired_month": 1,
+                        "security": "XEQT",
+                        "units": 100,
+                    },
+                    {
+                        "value": 10000,
+                        "cost_basis": 9000,
+                        "acquired_year": 2024,
+                        "acquired_month": 6,
+                        "security": "VFV",
+                        "units": 100,
+                    },
+                ],
+                "growth_pct": 0,
+                "dividend_yield_pct": 0,
+            },
+            {
+                "kind": "brokerage",
+                "id": "brok-b",
+                "lots": [
+                    {
+                        "value": 10000,
+                        "cost_basis": 10000,
+                        "acquired_year": 2025,
+                        "acquired_month": 1,
+                        "security": "XEQT",
+                        "units": 100,
+                    },
+                ],
+                "growth_pct": 0,
+                "dividend_yield_pct": 0,
+            },
+        ],
+        [
+            {
+                "action": "sell_brokerage",
+                "id": "sell-b",
+                "person": "owner",
+                "at": at(2026, 6, 15),
+                "account": "brok-b",
+                "bank": "bank",
+                "security": "XEQT",
+                "amount": 5000,
+            }
+        ],
+    )
+    partial_model = build(partial_spec, checks="strict", seed=1)
+    brok_a = partial_model.household.items["brok-a"]
+    brok_b = partial_model.household.items["brok-b"]
+
+    def do_partial_transfer():
+        given = brok_a.transfer_long_term_in_kind(5000.0)
+        assert abs(given - 5000.0) < 1e-9
+        partial_model.ledger.post(
+            given,
+            FlowKind.GIFT,
+            from_account=brok_a,
+            sink="Synthetic Charity",
+            cause="in-kind share transfer",
+            agent=brok_a.owner,
+        )
+        assert abs(brok_a.units_of("XEQT") - 50.0) < 1e-6
+        assert abs(brok_a.balance_of("XEQT") - 5000.0) < 1e-6
+        assert abs(brok_a.units_of("VFV") - 100.0) < 1e-6
+        assert abs(brok_a.balance_of("VFV") - 10000.0) < 1e-6
+        xeqt_a = next(lot for lot in brok_a.lots if lot.security == "XEQT")
+        vfv_a = next(lot for lot in brok_a.lots if lot.security == "VFV")
+        xeqt_b = next(lot for lot in brok_b.lots if lot.security == "XEQT")
+        assert abs(xeqt_a.cost_basis - 4000.0) < 1e-6
+        assert abs(vfv_a.cost_basis - 9000.0) < 1e-6
+        assert abs(xeqt_b.cost_basis - 8000.0) < 1e-6
+
+    partial_model.household.life_events.add(
+        LifeEvent(2026, "In-kind partial transfer", do_partial_transfer, month=3, day=15)
+    )
+    while not partial_model.is_finished:
+        partial_model.step()
+
+    assert_conservation(partial_model, monthly=True)
+    assert partial_model.income_tax_policy.returns[2026].working_income["net_capital_gain"] == D("1000.00")
+    assert abs(brok_a.units_of("XEQT") - 50.0) < 1e-6
+    assert abs(brok_b.units_of("XEQT") - 50.0) < 1e-6
+    assert abs(brok_b.cost_basis - 4000.0) < 1e-6
+
+    # 2. Full transfer of brok-a's XEQT lot still rebalances brok-b's remaining XEQT to the $80/u pool.
+    full_spec = make_spec(
+        [
+            {"kind": "bank", "id": "bank", "balance": 10000, "interest_pct": 0, "primary": True},
+            {
+                "kind": "brokerage",
+                "id": "brok-a",
+                "lots": [
+                    {
+                        "value": 10000,
+                        "cost_basis": 6000,
+                        "acquired_year": 2020,
+                        "acquired_month": 1,
+                        "security": "XEQT",
+                        "units": 100,
+                    },
+                ],
+                "growth_pct": 0,
+                "dividend_yield_pct": 0,
+            },
+            {
+                "kind": "brokerage",
+                "id": "brok-b",
+                "lots": [
+                    {
+                        "value": 10000,
+                        "cost_basis": 10000,
+                        "acquired_year": 2025,
+                        "acquired_month": 1,
+                        "security": "XEQT",
+                        "units": 100,
+                    },
+                ],
+                "growth_pct": 0,
+                "dividend_yield_pct": 0,
+            },
+        ],
+        [
+            {
+                "action": "sell_brokerage",
+                "id": "sell-b",
+                "person": "owner",
+                "at": at(2026, 6, 15),
+                "account": "brok-b",
+                "bank": "bank",
+                "security": "XEQT",
+                "amount": 5000,
+            }
+        ],
+    )
+    full_model = build(full_spec, checks="strict", seed=1)
+    full_a = full_model.household.items["brok-a"]
+    full_b = full_model.household.items["brok-b"]
+
+    def do_full_transfer():
+        given = full_a.transfer_long_term_in_kind(15000.0)
+        assert abs(given - 10000.0) < 1e-9
+        full_model.ledger.post(
+            given,
+            FlowKind.GIFT,
+            from_account=full_a,
+            sink="Synthetic Charity",
+            cause="in-kind share transfer",
+            agent=full_a.owner,
+        )
+        assert full_a.balance == 0.0
+        assert full_a.lots == []
+        assert abs(full_b.cost_basis - 8000.0) < 1e-6
+
+    full_model.household.life_events.add(LifeEvent(2026, "In-kind full transfer", do_full_transfer, month=3, day=15))
+    while not full_model.is_finished:
+        full_model.step()
+
+    assert_conservation(full_model, monthly=True)
+    assert full_model.income_tax_policy.returns[2026].working_income["net_capital_gain"] == D("1000.00")
+    assert abs(full_b.units_of("XEQT") - 50.0) < 1e-6
+    assert abs(full_b.cost_basis - 4000.0) < 1e-6
+
+    # 3. Historical unnamed lot without units transfers proportionally while short-term named lot stays intact.
+    hist_spec = make_spec(
+        [
+            {"kind": "bank", "id": "bank", "balance": 10000, "interest_pct": 0, "primary": True},
+            {
+                "kind": "brokerage",
+                "id": "brok-hist",
+                "lots": [
+                    {"value": 10000, "cost_basis": 4000, "acquired_year": 2020, "acquired_month": 1},
+                    {
+                        "value": 5000,
+                        "cost_basis": 2000,
+                        "acquired_year": 2025,
+                        "acquired_month": 10,
+                        "security": "XEQT",
+                        "units": 50,
+                    },
+                ],
+                "growth_pct": 0,
+                "dividend_yield_pct": 0,
+            },
+        ],
+        [],
+    )
+    hist_model = build(hist_spec, checks="strict", seed=1)
+    hist_acct = hist_model.household.items["brok-hist"]
+    given = hist_acct.transfer_long_term_in_kind(4000.0)
+    assert abs(given - 4000.0) < 1e-9
+    hist_model.ledger.post(
+        given,
+        FlowKind.GIFT,
+        from_account=hist_acct,
+        sink="Synthetic Charity",
+        cause="in-kind transfer",
+        agent=hist_acct.owner,
+    )
+    unnamed = next(lot for lot in hist_acct.lots if lot.security is None)
+    short_term = next(lot for lot in hist_acct.lots if lot.security == "XEQT")
+    assert abs(unnamed.value - 6000.0) < 1e-6
+    assert abs(unnamed.cost_basis - 2400.0) < 1e-6
+    assert unnamed.units is None
+    assert abs(short_term.value - 5000.0) < 1e-6
+    assert abs(short_term.cost_basis - 2000.0) < 1e-6
+    assert abs(short_term.units - 50.0) < 1e-6
+    assert abs(hist_acct.balance - 11000.0) < 1e-6
+    while not hist_model.is_finished:
+        hist_model.step()
+    assert_conservation(hist_model, monthly=True)
+
+
 def test_ontario_bond_fund_redemption_flows_to_capital_gains():
     spec = pension_scenario("2026-01", "1971-01", 55)
     spec["meta"]["start_year"] = 2026
