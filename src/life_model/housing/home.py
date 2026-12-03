@@ -360,7 +360,6 @@ class Home(Asset):
         if selling_cost_percent is None:
             selling_cost_percent = housing.selling_cost_percent
 
-        sale_price = self.home_value
         if selling_cost_fixed < 0:
             raise ValueError("Fixed selling costs cannot be negative")
         tax_policy = self.model.tax_policy_for(self.person)
@@ -390,7 +389,10 @@ class Home(Asset):
             month_interest = self.year_payment.get("mortgage_interest", 0.0)
             month_lines = unit._housing_lines(self.person, self)
             final_month = (unit, month_housing, month_interest, month_lines)
+            if sale_date.month == 12 and sale_date.day == 31:
+                self._apply_year_end_appreciation()
 
+        sale_price = self.home_value
         selling_costs = sale_price * (selling_cost_percent / 100) + selling_cost_fixed
 
         cost_basis = self.cost_basis + self.total_improvements
@@ -519,11 +521,9 @@ class Home(Asset):
         principal = self.mortgage.principal if self.mortgage is not None else 0.0
         self.stat_home_equity = self.home_value - principal
 
-    def on_year_end(self):
-        # Appreciate at year end (consume-then-advance): property tax for the year is assessed
-        # on the value through the year. Prorate from an intra-year purchase or valuation anchor.
+    def _apply_year_end_appreciation(self) -> None:
+        """Apply this year's appreciation, prorated from any intra-year anchor."""
         if self.sold or self.person.is_deceased:
-            # A home left behind by a decedent with no heir is off every balance sheet.
             return
         rate = self.value_yearly_increase / 100
         anchor = self._appreciation_anchor
@@ -542,6 +542,12 @@ class Home(Asset):
             self.model.ledger.post(
                 appreciation, FlowKind.GROWTH, to_account=self, source="housing market", agent=self.person
             )
+
+    def on_year_end(self):
+        # Appreciate at year end (consume-then-advance): property tax for the year is assessed
+        # on the value through the year. Prorate from an intra-year purchase or valuation anchor.
+        # A home left behind by a decedent with no heir is off every balance sheet.
+        self._apply_year_end_appreciation()
 
 
 class HomeExpenses(LifeModelAgent):

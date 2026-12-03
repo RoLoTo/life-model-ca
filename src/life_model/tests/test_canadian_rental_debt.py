@@ -1069,3 +1069,254 @@ def test_month_end_rental_sale_uses_sale_proceeds_before_withdrawals_or_shortfal
     assert owner.debt == 50000.0
     assert owner.stat_interest_paid == 0.0
     assert_conservation(m_under, monthly=True)
+
+
+def test_december_31_implicit_rental_sale_applies_year_end_appreciation_once_and_preserves_final_month():
+    """An implicit Dec 31 rental sale applies the sale year's appreciation once while keeping final-month bills."""
+
+    def make_spec(*, sell_on=None, growth_pct=4.0):
+        spec = _rental_base_spec(bank_balance=300000, mortgage_balance=100000, mortgage_rate=12.0, payment_monthly=1100.0)
+        spec["meta"]["end_year"] = 2028
+        spec["meta"]["ontario_retirement_tax"]["settlement_dates"] = {2027: "2028-04-30", 2028: "2029-04-30"}
+        spec["people"][0]["housing"][0]["current_value"] = 500000
+        spec["people"][0]["housing"][0]["value_growth_pct"] = growth_pct
+        spec["people"][0]["housing"][0]["mortgage"]["rate_compounding"] = "monthly"
+        convert = _convert_event(2027, 1, eligible_interest_fraction=1, rent=3000, cost=1000)
+        convert["market_value"] = 500000
+        convert["annual_value_growth_pct"] = growth_pct
+        spec["events"] = [convert]
+        if sell_on is not None:
+            spec["events"].append(
+                {
+                    "action": "sell_home",
+                    "id": "sale",
+                    "person": "owner",
+                    "home": "old-home",
+                    "at": at(*sell_on),
+                    "canadian_rental_sale": True,
+                    "selling_cost_pct": 5,
+                    "selling_cost_fixed": 2000,
+                }
+            )
+        return spec
+
+    sold_model = build(make_spec(sell_on=(2028, 12, 31)))
+    sold_model.run()
+    ctrl_model = build(make_spec(sell_on=None))
+    ctrl_model.run()
+
+    expected_value = 500000 * 1.04 * 1.04
+    assert ctrl_model.household.items["old-home"].home_value == pytest.approx(expected_value, abs=0.01)
+
+    (sold_event,) = sold_model.event_log.of_kind(EventKind.HOME_SOLD)
+    assert sold_event.amount == pytest.approx(expected_value, abs=0.01)
+    expected_costs = expected_value * 0.05 + 2000
+    expected_gain = expected_value - expected_costs - 500000
+    assert float(sold_event.details["rental_gain_cad"]) == pytest.approx(expected_gain, abs=0.01)
+
+    # Exactly one appreciation growth posting per year (no double appreciation in 2028).
+    growth_rows = [
+        row
+        for row in sold_model.ledger.to_records()
+        if row["kind"] == "growth" and row["source"] == "housing market" and not row["cause"]
+    ]
+    assert [(row["year"], round(row["amount"], 2)) for row in growth_rows] == [
+        (2027, 20000.0),
+        (2028, 20800.0),
+    ]
+
+    # Final-month rent, operating cost, and deductible mortgage interest match holding through year-end.
+    sold_2028 = sold_model.income_tax_policy.returns[2028].working_income
+    ctrl_2028 = ctrl_model.income_tax_policy.returns[2028].working_income
+    assert sold_2028["rental_gross"] == ctrl_2028["rental_gross"] == D("36000.00")
+    assert sold_2028["rental_operating_cost"] == ctrl_2028["rental_operating_cost"] == D("12000.00")
+    assert sold_2028["rental_eligible_interest"] == ctrl_2028["rental_eligible_interest"]
+    assert sold_2028["net_capital_gain"] == _cents(D(str(expected_gain)))
+    assert_conservation(sold_model, monthly=True)
+
+
+def test_december_31_rental_sale_prorates_partial_year_conversion_and_midyear_valuation():
+    """A Dec 31 implicit rental sale prorates growth from a same-year conversion or valuation anchor."""
+    # Case 1: Mid-year conversion on 2027-06-01, sold implicitly on 2027-12-31 (plus snapshot/resume parity).
+    conv_spec = _rental_base_spec(bank_balance=200000, mortgage_balance=0)
+    conv_spec["meta"]["end_year"] = 2027
+    conv_spec["meta"]["ontario_retirement_tax"]["settlement_dates"] = {2027: "2028-04-30"}
+    conv_spec["people"][0]["housing"][0]["current_value"] = 500000
+    conv_spec["people"][0]["housing"][0]["value_growth_pct"] = 4.0
+    convert = _convert_event(2027, 6, eligible_interest_fraction=1, rent=2500, cost=500)
+    convert["market_value"] = 500000
+    convert["annual_value_growth_pct"] = 4.0
+    conv_spec["events"] = [
+        convert,
+        {
+            "action": "sell_home",
+            "id": "sale",
+            "person": "owner",
+            "home": "old-home",
+            "at": at(2027, 12, 31),
+            "canadian_rental_sale": True,
+            "selling_cost_pct": 0,
+            "selling_cost_fixed": 0,
+        },
+    ]
+
+    ctrl_spec = _rental_base_spec(bank_balance=200000, mortgage_balance=0)
+    ctrl_spec["meta"]["end_year"] = 2027
+    ctrl_spec["meta"]["ontario_retirement_tax"]["settlement_dates"] = {2027: "2028-04-30"}
+    ctrl_spec["people"][0]["housing"][0]["current_value"] = 500000
+    ctrl_spec["people"][0]["housing"][0]["value_growth_pct"] = 4.0
+    ctrl_spec["events"] = [convert]
+
+    continuous = build_household(spec_of(conv_spec), config=fixture_config(), collect="month")
+    for _ in range(8):  # Through August 2027 after June conversion.
+        continuous.model.step()
+    resumed_spec = spec_from_model(continuous.model)
+    continuous.model.run()
+    resumed = build_household(loads(dumps(resumed_spec, "json"), "json"), config=fixture_config(), collect="month")
+    resumed.model.run()
+    ctrl_model = build(ctrl_spec)
+    ctrl_model.run()
+
+    expected_conv = 500000 * (1.04 ** (213 / 365))
+    (sold_event,) = continuous.model.event_log.of_kind(EventKind.HOME_SOLD)
+    (resumed_event,) = resumed.model.event_log.of_kind(EventKind.HOME_SOLD)
+    assert ctrl_model.household.items["old-home"].home_value == pytest.approx(expected_conv, abs=0.01)
+    assert sold_event.amount == pytest.approx(expected_conv, abs=0.01)
+    assert resumed_event.amount == pytest.approx(sold_event.amount, abs=0.01)
+    assert_conservation(continuous.model, monthly=True)
+    assert_conservation(resumed.model, monthly=True)
+
+    # Case 2: Mid-year explicit valuation on 2027-07-01, sold implicitly on 2027-12-31.
+    val_spec = _rental_base_spec(bank_balance=200000, mortgage_balance=0)
+    val_spec["meta"]["end_year"] = 2027
+    val_spec["meta"]["ontario_retirement_tax"]["settlement_dates"] = {2027: "2028-04-30"}
+    val_spec["people"][0]["housing"][0]["current_value"] = 500000
+    val_spec["people"][0]["housing"][0]["value_growth_pct"] = 4.0
+    jan_convert = _convert_event(2027, 1, eligible_interest_fraction=1, rent=2500, cost=500)
+    jan_convert["market_value"] = 500000
+    jan_convert["annual_value_growth_pct"] = 4.0
+    val_spec["events"] = [
+        jan_convert,
+        {
+            "action": "record_home_valuation",
+            "id": "midyear-mark",
+            "person": "owner",
+            "home": "old-home",
+            "at": at(2027, 7, 1),
+            "market_value": 550000,
+        },
+        {
+            "action": "sell_home",
+            "id": "sale",
+            "person": "owner",
+            "home": "old-home",
+            "at": at(2027, 12, 31),
+            "canadian_rental_sale": True,
+            "selling_cost_pct": 0,
+            "selling_cost_fixed": 0,
+        },
+    ]
+    val_model = build(val_spec)
+    val_model.run()
+    expected_val = 550000 * (1.04 ** (183 / 365))
+    (val_sold,) = val_model.event_log.of_kind(EventKind.HOME_SOLD)
+    assert val_sold.amount == pytest.approx(expected_val, abs=0.01)
+    assert_conservation(val_model, monthly=True)
+
+
+def test_december_31_explicit_sale_day_valuation_is_authoritative_and_ordinary_sales_keep_prior_behavior():
+    """Explicit Dec 31 valuations do not double-grow, and non-Dec-31 or non-rental sales keep prior behavior."""
+    # Case 1: Explicit same-day valuation on 2027-12-31 immediately before Dec 31 rental sale.
+    explicit_spec = _rental_base_spec(bank_balance=200000, mortgage_balance=0)
+    explicit_spec["meta"]["end_year"] = 2027
+    explicit_spec["meta"]["ontario_retirement_tax"]["settlement_dates"] = {2027: "2028-04-30"}
+    explicit_spec["people"][0]["housing"][0]["current_value"] = 500000
+    explicit_spec["people"][0]["housing"][0]["value_growth_pct"] = 4.0
+    convert = _convert_event(2027, 1, eligible_interest_fraction=1, rent=2500, cost=500)
+    convert["market_value"] = 500000
+    convert["annual_value_growth_pct"] = 4.0
+    explicit_spec["events"] = [
+        convert,
+        {
+            "action": "record_home_valuation",
+            "id": "sale-day-mark",
+            "person": "owner",
+            "home": "old-home",
+            "at": at(2027, 12, 31),
+            "market_value": 530000,
+            "same_day_order": -1,
+        },
+        {
+            "action": "sell_home",
+            "id": "sale",
+            "person": "owner",
+            "home": "old-home",
+            "at": at(2027, 12, 31),
+            "canadian_rental_sale": True,
+            "selling_cost_pct": 0,
+            "selling_cost_fixed": 0,
+            "same_day_order": 0,
+        },
+    ]
+    explicit_model = build(explicit_spec)
+    explicit_model.run()
+    (explicit_sold,) = explicit_model.event_log.of_kind(EventKind.HOME_SOLD)
+    assert explicit_sold.amount == pytest.approx(530000.0, abs=0.01)
+    assert explicit_model.income_tax_policy.returns[2027].working_income["net_capital_gain"] == D("30000.00")
+    unexplained_growth = [
+        row
+        for row in explicit_model.ledger.to_records()
+        if row["kind"] == "growth" and row["source"] == "housing market" and not row["cause"]
+    ]
+    assert unexplained_growth == []
+    assert_conservation(explicit_model, monthly=True)
+
+    # Case 2: Non-Dec-31 rental sales (Nov 30 month-end and Dec 30 non-month-end) keep recorded value.
+    for sale_day in ((2027, 11, 30), (2027, 12, 30)):
+        non_dec31 = _rental_base_spec(bank_balance=200000, mortgage_balance=0)
+        non_dec31["meta"]["end_year"] = 2027
+        non_dec31["meta"]["ontario_retirement_tax"]["settlement_dates"] = {2027: "2028-04-30"}
+        non_dec31["people"][0]["housing"][0]["current_value"] = 500000
+        non_dec31["people"][0]["housing"][0]["value_growth_pct"] = 4.0
+        non_dec31["events"] = [
+            convert,
+            {
+                "action": "sell_home",
+                "id": "sale",
+                "person": "owner",
+                "home": "old-home",
+                "at": at(*sale_day),
+                "canadian_rental_sale": True,
+                "selling_cost_pct": 0,
+                "selling_cost_fixed": 0,
+            },
+        ]
+        model = build(non_dec31)
+        model.run()
+        (sold_ev,) = model.event_log.of_kind(EventKind.HOME_SOLD)
+        assert sold_ev.amount == pytest.approx(500000.0, abs=0.01)
+        assert_conservation(model, monthly=True)
+
+    # Case 3: Non-rental home sold on Dec 31 without an explicit valuation keeps existing behavior.
+    non_rental = _rental_base_spec(bank_balance=200000, mortgage_balance=0)
+    non_rental["meta"]["end_year"] = 2027
+    non_rental["meta"]["ontario_retirement_tax"]["settlement_dates"] = {2027: "2028-04-30"}
+    non_rental["people"][0]["housing"][0]["current_value"] = 500000
+    non_rental["people"][0]["housing"][0]["value_growth_pct"] = 4.0
+    non_rental["events"] = [
+        {
+            "action": "sell_home",
+            "id": "sale",
+            "person": "owner",
+            "home": "old-home",
+            "at": at(2027, 12, 31),
+            "canadian_principal_residence": True,
+            "selling_cost_pct": 0,
+            "selling_cost_fixed": 0,
+        }
+    ]
+    non_rental_model = build(non_rental)
+    non_rental_model.run()
+    (non_rental_sold,) = non_rental_model.event_log.of_kind(EventKind.HOME_SOLD)
+    assert non_rental_sold.amount == pytest.approx(500000.0, abs=0.01)
+    assert_conservation(non_rental_model, monthly=True)
