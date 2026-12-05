@@ -10,6 +10,7 @@ from ..account.canadian import RegisteredBalanceShortfall
 from ..account.foreign_cash import CashConversionShortfall
 from ..account.private_options import OptionExerciseShortfall
 from ..api import SpecLike, build, load_spec
+from ..checks import assert_conservation
 from ..debt.bridge import BridgeRepaymentShortfall
 from ..housing.closing import ClosingShortfall
 from ..housing.home import Home, MortgagePayoffShortfall
@@ -282,9 +283,17 @@ def _check_targets(spec, ending: EndingTargets) -> EndingTargets:
     )
 
 
-def _evaluate(spec, person, from_year, spending, index_pct, cash_reserve, seed, ending) -> SpendingTrial:
+def _evaluate(
+    spec, person, from_year, spending, index_pct, cash_reserve, seed, ending, *, check_conservation=False
+) -> SpendingTrial:
     case = _with_budget(spec, person, from_year, spending, index_pct)
-    model = build(case, seed=seed, checks="strict", collect_data=False)
+    model = build(
+        case,
+        seed=seed,
+        checks="strict",
+        collect_data=check_conservation,
+        collect="month" if check_conservation else "year",
+    )
     owner = model.household.people[person]
     fund_household_final_reserves(
         model, person=person, cash_reserve=cash_reserve, ending=ending, from_year=from_year
@@ -305,6 +314,8 @@ def _evaluate(spec, person, from_year, spending, index_pct, cash_reserve, seed, 
                 return SpendingTrial(spending, gap)
     except _DATED_SHORTFALLS as error:
         return SpendingTrial(spending, _dated_gap(error, model))
+    if check_conservation:
+        assert_conservation(model, monthly=True)
     if owner.is_deceased:
         raise ValueError("The selected spending horizon must end while the household owner is alive")
 
@@ -399,10 +410,14 @@ def evaluate_spending(
     cash_reserve: Decimal = _ZERO,
     seed: int = 1,
     ending: EndingTargets | None = None,
+    check_conservation: bool = False,
 ) -> SpendingTrial:
     """Test added indexed living spending using the native cash, tax and funding rules."""
     spec, index_pct, cash_reserve, ending = _settings(spec, person, from_year, index_pct, cash_reserve, ending)
-    return _evaluate(spec, person, from_year, _budget_amount(annual_spending), index_pct, cash_reserve, seed, ending)
+    return _evaluate(
+        spec, person, from_year, _budget_amount(annual_spending), index_pct, cash_reserve, seed, ending,
+        check_conservation=check_conservation,
+    )
 
 
 def search_spending(

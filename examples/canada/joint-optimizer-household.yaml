@@ -1,0 +1,40 @@
+spec_version: 1
+meta:
+  name: Synthetic joint search
+  start_year: 2027
+  end_year: 2027
+  default_state: DEFAULT
+  accepted_warnings: [cash_not_invested, no_health_coverage, zero_growth, fixed_growth]
+  ontario_retirement_tax:
+    province: 'ON'
+    settlement_dates: {2027: '2028-04-30'}
+people:
+  - id: alex
+    name: Synthetic retiree
+    age: 66
+    birth: '1961-01'
+    retirement_age: 65
+    spending: {amount_annual: 0, growth_pct: 0}
+    tfsa_room: {available: 0, annual_limits: {2027: 7000}}
+    accounts:
+      - {kind: bank, id: cash, balance: 100000, interest_pct: 0, primary: true}
+      - {kind: tfsa, id: tax-free, balance: 20000, growth_pct: 0}
+      - {kind: rrsp, id: registered, balance: 20000, growth_pct: 0, owner_birth: '1961-01-01', convert_at_maturity: false}
+    housing:
+      - {kind: home, id: existing, purchase_price: 30000, expenses: {}, value_growth_pct: 0, pmi: false}
+withdrawal_order: [bank, brokerage, tax_free, pretax]
+events:
+  - action: sell_home
+    id: sale
+    person: alex
+    at: {year: 2027, month: 4, day: 10}
+    home: existing
+    selling_cost_pct: 0
+    canadian_principal_residence: true
+  - action: buy_home
+    id: closing
+    person: alex
+    at: {year: 2027, month: 4, day: 11}
+    home: {kind: home, id: replacement, purchase_price: 60000, expenses: {}, value_growth_pct: 0, pmi: false}
+    cash_funding: {closing_costs: 2000, cash_to_keep: 40000, minimum_down_payment: 15000, mortgage_limit: 45000,
+                   rate_pct: 2, term_years: 25, down_payment_fraction: 0}

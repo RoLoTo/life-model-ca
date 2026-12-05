@@ -140,6 +140,26 @@ the path is dotted keys with list selectors (`people[0].age`, `people[jane].age`
 `--set 'people[jane].accounts[0].balance=25000'`, `--set meta.end_year=2060`,
 `--set 'events[+]={id: early, at: {year: 2030}, person: john, action: retire}'`.
 
+### `optimize`
+
+Search a native household spec with a separate YAML request. The synthetic example varies linked
+sale and purchase dates, mortgage terms, and withdrawal order together.
+
+```bash
+life-model optimize examples/canada/joint-optimizer-household.yaml \
+  --search examples/canada/joint-optimizer-search.yaml --out my-models/joint-search
+```
+
+Use `sampler: grid` to walk the configured choices in order or install the optional
+`life-model[optimize]` extra and use `sampler: tpe` for seeded proposals. `budget` limits the
+number of distinct plans evaluated. Both samplers evaluate the configured scenarios at whole-dollar
+resolution. A plan must clear every supplied downside spending floor to qualify. The winner's
+base budget is replayed with strict conservation checks.
+
+`--out` writes `search-result.json` to an empty directory. The result includes the search
+request, candidate decisions, scenario outcomes, and the winner's native spec before adding its
+living budget. Keep outputs for a real household in an ignored directory.
+
 ### `montecarlo`
 
 `life-model montecarlo SPEC [--n 1000] [--seed N] [--workers N] [--real-dollars] [--out DIR] [--format auto|parquet|csv]`

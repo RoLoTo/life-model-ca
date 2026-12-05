@@ -13,6 +13,7 @@ Subcommands (``life-model <command> --help`` for the flags)::
     life-model explain SPEC --year Y
     life-model reconcile SPEC --year Y [--actuals FILE]
     life-model compare SPEC (--change CHANGE.yaml | --set PATH=VALUE)... [--montecarlo N]
+    life-model optimize SPEC --search FILE [--out DIR]
     life-model montecarlo SPEC [--n 1000] [--seed N] [--out DIR]
     life-model schema
     life-model examples [--show NAME | --copy NAME DEST]
@@ -395,6 +396,43 @@ def _compare(args: argparse.Namespace) -> tuple[dict, str]:
     return payload, "\n".join(lines)
 
 
+def _optimize_add(parser: argparse.ArgumentParser) -> None:
+    _spec_arguments(parser)
+    parser.add_argument("--search", required=True, metavar="FILE", help="YAML or JSON search request")
+    parser.add_argument("--out", metavar="DIR", help="write the search result to an empty directory")
+
+
+def _optimize(args: argparse.Namespace) -> tuple[dict, str]:
+    from .optimize import load_request, optimize
+
+    out = check_output_path(args.out) if args.out else None
+    if out is not None and out.exists() and (not out.is_dir() or any(out.iterdir())):
+        raise api.InputError(f"Optimizer output directory must be empty: {out}")
+    request = load_request(args.search)
+    result = optimize(_spec_source(args), request)
+    result["search_request"] = request.model_dump(mode="json", by_alias=True, exclude_none=True)
+    result["engine_version"] = __version__
+    files: list[str] = []
+    if out is not None:
+        out.mkdir(parents=True, exist_ok=True)
+        destination = out / "search-result.json"
+        with destination.open("x", encoding="utf-8") as handle:
+            handle.write(json.dumps(result, indent=2, allow_nan=False) + "\n")
+        files.append(str(destination))
+    winner = result["winner"]
+    text = f"Evaluated {result['evaluated_count']} of {result['space_size']} configured plans."
+    if winner is None:
+        text += "\nNo qualifying plan found."
+    else:
+        base = winner["scenarios"]["base"]
+        text += f"\nWinner spending {base['annual_spending']:,} {result['scoring_units']}."
+        text += f"\nBinding constraint {base['binding_constraint']['kind']} on {base['binding_constraint']['when']}."
+        text += f"\nUnspent sources {base['unspent_sources']}. Debts at horizon {base['debts_at_horizon']}."
+    if files:
+        text += "\nwrote " + files[0]
+    return {"search": result, "files": files}, text
+
+
 def _montecarlo_add(parser: argparse.ArgumentParser) -> None:
     _run_arguments(parser)
     parser.add_argument("--n", type=int, default=1000, help="number of trials (default 1000)")
@@ -539,6 +577,7 @@ COMMANDS: list[Command] = [
         _reconcile,
     ),
     Command("compare", "run a spec with and without a change and report the deltas", _compare_add, _compare),
+    Command("optimize", "search joint decisions for a native household", _optimize_add, _optimize),
     Command("montecarlo", "run many seeded trials and report the success rate", _montecarlo_add, _montecarlo),
     Command("schema", "print the household spec JSON Schema", _schema_add, _schema),
     Command("examples", "list, show or copy the shipped example specs", _examples_add, _examples),

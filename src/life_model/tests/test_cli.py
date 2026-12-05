@@ -469,7 +469,10 @@ class TestEntryPoint(unittest.TestCase):
         self.assertEqual(len(names), len(set(names)))
         self.assertEqual(
             set(names),
-            {"run", "validate", "explain", "reconcile", "compare", "montecarlo", "schema", "examples", "mcp"},
+            {
+                "run", "validate", "explain", "reconcile", "compare", "optimize",
+                "montecarlo", "schema", "examples", "mcp",
+            },
         )
 
     def test_console_script_is_declared(self):
