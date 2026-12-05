@@ -470,8 +470,16 @@ class TestEntryPoint(unittest.TestCase):
         self.assertEqual(
             set(names),
             {
-                "run", "validate", "explain", "reconcile", "compare", "optimize",
-                "montecarlo", "schema", "examples", "mcp",
+                "run",
+                "validate",
+                "explain",
+                "reconcile",
+                "compare",
+                "optimize",
+                "montecarlo",
+                "schema",
+                "examples",
+                "mcp",
             },
         )
 

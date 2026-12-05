@@ -78,4 +78,11 @@ Historical bundles keep their own replay path and pinned runtime. New bundles sh
 2. Add a compatibility caller in Personal Finances after the public path works. Run both paths on the existing synthetic fixtures before making the new path the default.
 3. Review the fixture results and archive compatibility before repinning the private CLI to the public implementation.
 
+The Python pilot reuses ordered grid scoring and sampling, batched Optuna
+ask/tell, and required-scenario floor checks from `life_model.search`. The
+private driver supplies its existing phase budgets, proposal and compiler
+functions, and ordered worker dispatch. It continues to choose refinement
+neighbors, schedule downside screens, rank verified finalists, and write
+the existing replay bundle.
+
 The main review decision is whether the first public release needs general conditional choices in YAML. The proposed starting point is finite choices, linked patches, and named downside assumptions in YAML, with conditional rules and derived-field compilers supported through Python. The initial objective is Ontario sustainable spending. Additional objectives can use the same search machinery once their evaluation contracts are defined.

@@ -25,9 +25,9 @@ def test_grid_verifies_the_same_decisions_under_the_downside(tmp_path):
     assert search["winner"]["decisions"]["mortgage_term"] == 20
     assert search["winner"]["scenarios"]["higher_mortgage_rate"]["annual_spending"] >= 105990
     rejected = [
-        candidate for candidate in search["candidates"]
-        if candidate["decisions"]["transaction_dates"] == "spring"
-        and candidate["decisions"]["mortgage_term"] == 25
+        candidate
+        for candidate in search["candidates"]
+        if candidate["decisions"]["transaction_dates"] == "spring" and candidate["decisions"]["mortgage_term"] == 25
     ]
     assert len(rejected) == 2
     assert all(candidate["scenarios"]["base"]["status"] == "feasible" for candidate in rejected)

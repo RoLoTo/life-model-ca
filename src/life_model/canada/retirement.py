@@ -246,7 +246,12 @@ def fund_final_reserve(
 
 
 def fund_household_final_reserves(
-    model, *, person: str, ending: EndingTargets, from_year: int, cash_reserve: Decimal = _ZERO,
+    model,
+    *,
+    person: str,
+    ending: EndingTargets,
+    from_year: int,
+    cash_reserve: Decimal = _ZERO,
 ) -> None:
     """Protect each Ontario taxpayer's own terminal liabilities and the selected person's targets."""
     fund_final_reserve(model, person=person, cash_reserve=cash_reserve, ending=ending, from_year=from_year)
@@ -295,9 +300,7 @@ def _evaluate(
         collect="month" if check_conservation else "year",
     )
     owner = model.household.people[person]
-    fund_household_final_reserves(
-        model, person=person, cash_reserve=cash_reserve, ending=ending, from_year=from_year
-    )
+    fund_household_final_reserves(model, person=person, cash_reserve=cash_reserve, ending=ending, from_year=from_year)
     try:
         while not model.is_finished:
             year, month = model.year, model.month
@@ -325,9 +328,9 @@ def _evaluate(
             continue
         shortfall = cash_reserve_for_owner(other) + _debts_due(model, other, {}) - money(other.usable_bank_balance)
         if shortfall > 0:
-            return SpendingTrial(spending, SpendingGap(
-                f"ending_cash_reserve:{other.spec_id}", end.isoformat(), shortfall
-            ))
+            return SpendingTrial(
+                spending, SpendingGap(f"ending_cash_reserve:{other.spec_id}", end.isoformat(), shortfall)
+            )
     debts = personal_debts(model, owner)
     known = set(debts)
     for home in model.household.items.values():
@@ -415,7 +418,14 @@ def evaluate_spending(
     """Test added indexed living spending using the native cash, tax and funding rules."""
     spec, index_pct, cash_reserve, ending = _settings(spec, person, from_year, index_pct, cash_reserve, ending)
     return _evaluate(
-        spec, person, from_year, _budget_amount(annual_spending), index_pct, cash_reserve, seed, ending,
+        spec,
+        person,
+        from_year,
+        _budget_amount(annual_spending),
+        index_pct,
+        cash_reserve,
+        seed,
+        ending,
         check_conservation=check_conservation,
     )
 

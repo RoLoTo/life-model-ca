@@ -1,7 +1,6 @@
 """Joint search over configured choices for a native Ontario household."""
 
-from collections.abc import Callable, Iterator
-from itertools import product
+from itertools import islice
 from math import log1p, prod
 from pathlib import Path
 from typing import Any, Literal
@@ -11,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from . import api
 from .canada.retirement import EndingTargets, SpendingGap, evaluate_spending, search_spending
+from .search import evaluate_grid, evaluate_ordered, grid_indices, passes_floors, run_tpe_trials
 from .spec import HouseholdSpec, SpecValidationError, to_data
 
 
@@ -173,35 +173,18 @@ def _evaluate(spec: HouseholdSpec, request: SearchRequest, decisions: dict) -> d
     return scenarios
 
 
-def _proposals(
-    request: SearchRequest, shape: tuple[int, ...]
-) -> Iterator[tuple[tuple[int, ...], Callable[[float], None] | None]]:
-    if request.sampler == "grid":
-        for indices in product(*(range(size) for size in shape)):
-            yield indices, None
-        return
+def _tpe_score(scenarios: dict) -> float:
+    base = scenarios["base"]
+    score = base.get("annual_spending")
+    if score is not None:
+        return score
+    if base["status"] == "infeasible":
+        return -1 - log1p(max(0, base["gap"]["amount"]))
+    return -1_000_000
 
-    try:
-        import optuna
-    except ImportError as error:
-        raise api.InputError("TPE requires the optional life-model[optimize] extra") from error
 
-    study = optuna.create_study(
-        direction="maximize",
-        sampler=optuna.samplers.TPESampler(seed=request.seed, multivariate=True),
-    )
-    ranges = [list(range(size)) for size in shape]
-    while True:
-        trial = study.ask()
-        indices = tuple(
-            trial.suggest_categorical(axis.id, values)
-            for axis, values in zip(request.space, ranges, strict=True)
-        )
-
-        def tell(value: float) -> None:
-            study.tell(trial, value)
-
-        yield indices, tell
+def _feasible_score(evaluation: dict) -> int | None:
+    return evaluation.get("annual_spending") if evaluation["status"] == "feasible" else None
 
 
 def optimize(spec: api.SpecLike, request: SearchRequest) -> dict:
@@ -232,65 +215,99 @@ def optimize(spec: api.SpecLike, request: SearchRequest) -> dict:
     shape = tuple(len(axis_options) for axis_options in options)
     total = prod(shape)
     limit = min(total, request.budget)
-    seen = {}
-    candidates = []
-    winner = None
-    winner_spec = None
-    for attempt, (indices, tell) in enumerate(_proposals(request, shape), start=1):
-        if indices in seen:
-            if tell is not None:
-                tell(seen[indices])
-            if attempt >= limit * 20:
-                break
-            continue
+    floors = {
+        name: scenario.minimum_spending
+        for name, scenario in request.scenarios.items()
+        if scenario.minimum_spending is not None
+    }
 
+    def compile_candidate(indices: tuple[int, ...]) -> tuple[dict, dict]:
         selected = [axis_options[index] for axis_options, index in zip(options, indices, strict=True)]
         decisions = {axis.id: option[0] for axis, option in zip(request.space, selected, strict=True)}
         changes = {path: value for _, edits in selected for path, value in edits.items()}
-        scenarios = _evaluate(household, request, changes)
-        base = scenarios["base"]
-        qualifies = base["status"] == "feasible" and all(
-            scenario.minimum_spending is None
-            or (
-                scenarios[name]["status"] == "feasible"
-                and scenarios[name]["annual_spending"] >= scenario.minimum_spending
-            )
-            for name, scenario in request.scenarios.items()
+        return decisions, changes
+
+    def evaluate(candidate: tuple[dict, dict]) -> dict:
+        return _evaluate(household, request, candidate[1])
+
+    def evaluate_batch(batch: list[tuple[dict, dict]]) -> list[dict]:
+        return evaluate_ordered(evaluate, batch)
+
+    if request.sampler == "grid":
+        evaluations = evaluate_grid(islice(grid_indices(shape), limit), compile_candidate, evaluate_batch)
+    else:
+        try:
+            import optuna
+        except ImportError as error:
+            raise api.InputError("TPE requires the optional life-model[optimize] extra") from error
+
+        study = optuna.create_study(
+            direction="maximize",
+            sampler=optuna.samplers.TPESampler(seed=request.seed, multivariate=True),
         )
-        score = base.get("annual_spending")
-        if score is not None:
-            feedback = score
-        elif base["status"] == "infeasible":
-            feedback = -1 - log1p(max(0, base["gap"]["amount"]))
-        else:
-            feedback = -1_000_000
-        seen[indices] = feedback
-        if tell is not None:
-            tell(feedback)
+        ranges = [list(range(size)) for size in shape]
+
+        def suggest(trial):
+            return tuple(
+                trial.suggest_categorical(axis.id, values) for axis, values in zip(request.space, ranges, strict=True)
+            )
+
+        evaluations = run_tpe_trials(
+            study,
+            suggest=suggest,
+            key=tuple,
+            compile_candidate=compile_candidate,
+            evaluate_batch=evaluate_batch,
+            score=_tpe_score,
+            evaluated={},
+            count=limit,
+            batch_size=1,
+            attempt_limit=limit * 20,
+        )
+
+    candidates = []
+    winner = None
+    winning_changes = None
+    for _, (decisions, changes), scenarios in evaluations:
+        base_score = _feasible_score(scenarios["base"])
+        qualifies = base_score is not None and passes_floors(
+            {name: _feasible_score(outcome) for name, outcome in scenarios.items()}, floors
+        )
         result = {"decisions": decisions, "scenarios": scenarios, "qualifies": qualifies}
         candidates.append(result)
-        if qualifies and (
-            winner is None or base["annual_spending"] > winner["scenarios"]["base"]["annual_spending"]
-        ):
+        if qualifies and (winner is None or base_score > winner["scenarios"]["base"]["annual_spending"]):
             winner = result
-            winner_spec = to_data(api.apply_change(household, sets=changes.items()))
-        if len(seen) >= limit:
-            break
+            winning_changes = changes
 
+    winner_spec = None
     if winner is not None:
-        replay = evaluate_spending(
-            winner_spec,
-            person=objective.person,
-            from_year=objective.from_year,
-            annual_spending=winner["scenarios"]["base"]["annual_spending"],
-            index_pct=objective.index_pct,
-            cash_reserve=objective.cash_reserve,
-            ending=objective.ending,
-            seed=request.seed,
-            check_conservation=True,
-        )
-        if replay.gap is not None:
-            raise RuntimeError(f"Winner failed exact budget replay: {replay.gap}")
+        assert winning_changes is not None
+        base_spec = api.apply_change(household, sets=winning_changes.items())
+        winner_spec = to_data(base_spec)
+        for name in ("base", *floors):
+            if name == "base":
+                scenario_spec = base_spec
+            else:
+                scenario_spec = api.apply_change(
+                    household,
+                    sets=[
+                        *winning_changes.items(),
+                        *request.scenarios[name].changes.items(),
+                    ],
+                )
+            replay = evaluate_spending(
+                scenario_spec,
+                person=objective.person,
+                from_year=objective.from_year,
+                annual_spending=winner["scenarios"][name]["annual_spending"],
+                index_pct=objective.index_pct,
+                cash_reserve=objective.cash_reserve,
+                ending=objective.ending,
+                seed=request.seed,
+                check_conservation=True,
+            )
+            if replay.gap is not None:
+                raise RuntimeError(f"Winner failed exact budget replay in {name!r}: {replay.gap}")
 
     return {
         "sampler": request.sampler,
@@ -300,8 +317,10 @@ def optimize(spec: api.SpecLike, request: SearchRequest) -> dict:
         "evaluated_count": len(candidates),
         "complete": len(candidates) == total,
         "optimality": (
-            "no_qualifying_plan_found" if winner is None
-            else "best_in_configured_space" if len(candidates) == total
+            "no_qualifying_plan_found"
+            if winner is None
+            else "best_in_configured_space"
+            if len(candidates) == total
             else "best_verified_plan_found"
         ),
         "winner": winner,

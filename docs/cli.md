@@ -142,7 +142,7 @@ the path is dotted keys with list selectors (`people[0].age`, `people[jane].age`
 
 ### `optimize`
 
-Search a native household spec with a separate YAML request. The synthetic example varies linked
+Search a native household spec with a separate YAML or JSON request passed to `--search`. The synthetic example varies linked
 sale and purchase dates, mortgage terms, and withdrawal order together.
 
 ```bash
@@ -154,11 +154,22 @@ Use `sampler: grid` to walk the configured choices in order or install the optio
 `life-model[optimize]` extra and use `sampler: tpe` for seeded proposals. `budget` limits the
 number of distinct plans evaluated. Both samplers evaluate the configured scenarios at whole-dollar
 resolution. A plan must clear every supplied downside spending floor to qualify. The winner's
-base budget is replayed with strict conservation checks.
+budgets for the base case and each required downside are replayed with strict conservation checks.
 
 `--out` writes `search-result.json` to an empty directory. The result includes the search
 request, candidate decisions, scenario outcomes, and the winner's native spec before adding its
 living budget. Keep outputs for a real household in an ignored directory.
+
+In Python, use `life_model.optimize.load_request(path)` and
+`life_model.optimize.optimize(spec, request)` for the same search. For a custom
+search space or evaluator, `life_model.search` provides `grid_indices`,
+`sample_grid`, `evaluate_grid`, and `run_tpe_trials`. Supply your own
+decision-to-candidate compiler, batch evaluator, and, for TPE, an Optuna study,
+decision proposer, and score function. Carry the study and result cache across
+TPE phases to retain prior feedback. `evaluate_ordered` can send serializable
+tasks to a caller-managed executor while preserving candidate order.
+`passes_floors` checks required scenarios using feasible scores and treats
+missing scores as failures.
 
 ### `montecarlo`
 
