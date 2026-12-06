@@ -403,23 +403,37 @@ def _optimize_add(parser: argparse.ArgumentParser) -> None:
 
 
 def _optimize(args: argparse.Namespace) -> tuple[dict, str]:
-    from .optimize import load_request, optimize
+    from tempfile import TemporaryDirectory
 
-    out = check_output_path(args.out) if args.out else None
-    if out is not None and out.exists() and (not out.is_dir() or any(out.iterdir())):
-        raise api.InputError(f"Optimizer output directory must be empty: {out}")
+    from .optimize import load_request, optimize
+    from .replay_bundle import engine_origin, write_json, write_replay_bundle
+    from .replay_launcher import OutputDirectory
+    from .spec import to_data
+
+    try:
+        target = OutputDirectory(Path(args.out), allow_empty=True) if args.out else None
+    except ValueError as error:
+        raise api.InputError(str(error)) from error
+    out = check_output_path(target.path) if target is not None else None
     request = load_request(args.search)
-    result = optimize(_spec_source(args), request)
+    household = api.load_spec(_spec_source(args))
+    origin = engine_origin() if out is not None else None
+    result = optimize(household, request)
     stage_defaults = {"resolution_cad", "workers"} - request.model_fields_set
     result["search_request"] = request.model_dump(mode="json", by_alias=True, exclude_none=True, exclude=stage_defaults)
     result["engine_version"] = __version__
     files: list[str] = []
     if out is not None:
-        out.mkdir(parents=True, exist_ok=True)
-        destination = out / "search-result.json"
-        with destination.open("x", encoding="utf-8") as handle:
-            handle.write(json.dumps(result, indent=2, allow_nan=False) + "\n")
-        files.append(str(destination))
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix=".optimizer-", dir=out.parent) as staging:
+            pending = Path(staging) / "bundle"
+            pending.mkdir(mode=0o700)
+            write_json(pending / "search-result.json", result)
+            write_json(pending / "starting-spec.json", to_data(household))
+            write_json(pending / "search-request.json", request.model_dump(mode="json", by_alias=True))
+            write_replay_bundle(pending, kind="native", sampler=request.sampler, origin=origin)
+            target.publish(pending)
+        files.append(str(out / "search-result.json"))
     winner = result["winner"]
     text = f"Evaluated {result['evaluated_count']} of {result['space_size']} configured plans."
     if winner is None:

@@ -168,9 +168,26 @@ The result is complete when every configured candidate was verified. Omit `final
 all proposed candidates. The winner's budgets for the base case and each required downside are
 replayed with strict conservation checks.
 
-`--out` writes `search-result.json` to an empty directory. The result includes the search
-request, candidate decisions, scenario outcomes, and the winner's native spec before adding its
-living budget. Keep outputs for a real household in an ignored directory.
+`--out` writes an optimizer archive to an empty directory, including
+`search-result.json`, the original household and request, and the running
+engine's source and dependency pins. The result includes the winner's
+native spec before adding its living budget. Keep household archives in
+a private directory.
+
+Use the Python version, platform, architecture, and packages recorded in
+the archive. The bundled executable launcher checks file integrity
+before loading the archived runtime. Establish authenticity through a trusted source.
+
+```sh
+python -I "$archive/replay.py" --check
+python -I "$archive/replay.py" --output /tmp/replayed-search
+python -I "$archive/replay.py" --mode winner --output /tmp/verified-winner
+```
+
+Search mode repeats the recorded proposals and exact verification using the
+archived household and settings. Winner mode verifies only the recorded
+plan and its scenario results. Use search mode to reproduce a no-winner
+archive. Both modes write to a new directory outside the archive.
 
 In Python, use `life_model.optimize.load_request(path)` and
 `life_model.optimize.optimize(spec, request)` for the same search. For a custom

@@ -15,6 +15,7 @@ dependencies = [
     "matplotlib",
     "mesa>=3.5",
     "networkx",
+    "packaging",
     "pyyaml",
     "pydantic>=2",
     "jinja2",

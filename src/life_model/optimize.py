@@ -1,5 +1,6 @@
 """Joint search over configured choices for a native Ontario household."""
 
+import json
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -342,30 +343,7 @@ def optimize(spec: api.SpecLike, request: SearchRequest) -> dict:
         assert winning_changes is not None
         base_spec = api.apply_change(household, sets=winning_changes.items())
         winner_spec = to_data(base_spec)
-        for name in ("base", *floors):
-            if name == "base":
-                scenario_spec = base_spec
-            else:
-                scenario_spec = api.apply_change(
-                    household,
-                    sets=[
-                        *winning_changes.items(),
-                        *request.scenarios[name].changes.items(),
-                    ],
-                )
-            replay = evaluate_spending(
-                scenario_spec,
-                person=objective.person,
-                from_year=objective.from_year,
-                annual_spending=winner["scenarios"][name]["annual_spending"],
-                index_pct=objective.index_pct,
-                cash_reserve=objective.cash_reserve,
-                ending=objective.ending,
-                seed=request.seed,
-                check_conservation=True,
-            )
-            if replay.gap is not None:
-                raise RuntimeError(f"Winner failed exact budget replay in {name!r}: {replay.gap}")
+        _verify_winner(base_spec, request, winner)
 
     return {
         "sampler": request.sampler,
@@ -386,3 +364,60 @@ def optimize(spec: api.SpecLike, request: SearchRequest) -> dict:
         "winner_spec": winner_spec,
         "candidates": candidates,
     }
+
+
+def _verify_winner(base_spec: HouseholdSpec, request: SearchRequest, winner: dict) -> None:
+    objective = request.objective
+    for name, scenario in request.scenarios.items():
+        if name != "base" and scenario.minimum_spending is None:
+            continue
+        spec = base_spec if name == "base" else api.apply_change(base_spec, sets=scenario.changes.items())
+        trial = evaluate_spending(
+            spec,
+            person=objective.person,
+            from_year=objective.from_year,
+            annual_spending=winner["scenarios"][name]["annual_spending"],
+            index_pct=objective.index_pct,
+            cash_reserve=objective.cash_reserve,
+            ending=objective.ending,
+            seed=request.seed,
+            check_conservation=True,
+        )
+        if trial.gap is not None:
+            raise RuntimeError(f"Winner failed exact budget replay in {name!r}: {trial.gap}")
+
+
+def replay(root: Path, output: Path, mode: str) -> None:
+    """Compare a bundled native search or verify only its recorded winning plan."""
+    from .replay_bundle import write_json
+
+    request = load_request(root / "search-request.json")
+    expected = json.loads((root / "search-result.json").read_text(encoding="utf-8"))
+    if mode == "search":
+        result = optimize(root / "starting-spec.json", request)
+        reference = {key: value for key, value in expected.items() if key not in {"search_request", "engine_version"}}
+        if result != reference:
+            raise ValueError("Search results differ from the archive")
+        result.update({key: expected[key] for key in ("search_request", "engine_version")})
+        filename = "search-result.json"
+    else:
+        winner = expected["winner"]
+        if winner is None:
+            raise ValueError("The archive has no winner. Use --mode search to reproduce that outcome.")
+        winner_spec = api.load_spec(expected["winner_spec"])
+        scenarios = {"base": _score(winner_spec, request.objective, request.seed, 1)}
+        for name, scenario in request.scenarios.items():
+            if name == "base":
+                continue
+            try:
+                stressed = api.apply_change(winner_spec, sets=scenario.changes.items())
+                scenarios[name] = _score(stressed, request.objective, request.seed, 1)
+            except SpecValidationError as error:
+                scenarios[name] = {"status": "invalid", "reason": str(error)}
+        if scenarios != winner["scenarios"]:
+            raise ValueError("The winner's exact scenario scores differ from the archive")
+        _verify_winner(winner_spec, request, winner)
+        result = {"winner": winner, "winner_spec": expected["winner_spec"]}
+        filename = "winner-replay.json"
+    output.mkdir(mode=0o700, parents=True)
+    write_json(output / filename, result)

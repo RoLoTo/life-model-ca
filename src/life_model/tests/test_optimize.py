@@ -88,3 +88,48 @@ def test_staged_request_runs_ordered_parallel_batches_and_verifies_reported_budg
     exact = optimize(HOUSEHOLD, load_request(REQUEST))
     replay = next(row for row in exact["candidates"] if row["decisions"] == search["winner"]["decisions"])
     assert search["winner"]["scenarios"] == replay["scenarios"]
+
+
+def test_native_archive_replays_after_source_input_removal(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    spec = tmp_path / "household.yaml"
+    spec.write_bytes(HOUSEHOLD.read_bytes())
+    request_path = tmp_path / "request.json"
+    request = load_request(REQUEST).model_copy(update={"workers": 2})
+    request_path.write_text(request.model_dump_json(by_alias=True))
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    code, result = invoke_json("optimize", str(spec), "--search", str(request_path), "--out", str(archive))
+    assert code == 0, result
+    assert "winner" in result["search"]
+    assert (archive.stat().st_mode & 0o777) == 0o700
+    spec.unlink()
+    request_path.unlink()
+
+    environment = {**os.environ, "PYTHONPATH": str(tmp_path / "missing"), "LIFE_MODEL_CHECKOUT": "/unavailable"}
+    for mode in ("search", "winner"):
+        output = tmp_path / mode
+        process = subprocess.run(
+            [sys.executable, "-I", str(archive / "replay.py"), "--mode", mode, "--output", str(output)],
+            cwd=tmp_path,
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert process.returncode == 0, process.stderr
+    assert (tmp_path / "search/search-result.json").read_bytes() == (archive / "search-result.json").read_bytes()
+    winner = json.loads((tmp_path / "winner/winner-replay.json").read_text())
+    assert winner["winner"] == result["search"]["winner"]
+
+    checked = subprocess.run(
+        [sys.executable, "-I", str(archive / "replay.py"), "--check"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert checked.returncode == 0, checked.stderr
