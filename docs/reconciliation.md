@@ -2,13 +2,14 @@
 
 Four tools tie the simulation to reality:
 
-* **Reconciliation**: compare a simulated year with the household's real documents
+* **U.S. reconciliation** compares a simulated year with the household's records
   (`life-model reconcile`).
-* **Household goldens**: synthetic households whose returns were worked by hand from the IRS forms,
-  which the engine must match line by line.
-* **The invariant checker**: rules every simulated year must satisfy (`--checks`,
+* **Household goldens** test U.S. returns line by line against synthetic IRS form fixtures.
+* **The invariant checker** applies shared rules every simulated year must satisfy (`--checks`,
   `LifeModel(checks=)`).
-* **Backtests**: run past years with the realized economy and score statement balances.
+* **Backtests** run past years with the realized economy and score statement balances.
+
+For Ontario assessment records, see [Canadian tax returns](outputs.md#canadian-tax-returns).
 
 ## Actual records (`actuals`)
 
@@ -137,7 +138,7 @@ instructions by `scripts/household_goldens.py`, which does not use the library; 
 `worksheet.md` shows every line's arithmetic and its `expected.json` is an `actuals` record, so
 `test_household_goldens.py` simply reconciles it. Lines the engine cannot produce yet are expected
 failures, each with the reason. See the
-[goldens README](https://github.com/sw23/life-model/blob/main/src/life_model/tests/goldens/households/README.md)
+[goldens README](https://github.com/RoLoTo/life-model-ca/blob/main/src/life_model/tests/goldens/households/README.md)
 for the format and how to add one.
 
 ## The invariant checker

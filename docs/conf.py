@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 
 # -- Project information -----------------------------------------------------
 
-project = "life-model"
+project = "Life Model Canada"
 author = "Spencer Williams"
 copyright = f"2022-2026, {author}"
 
@@ -46,9 +46,9 @@ intersphinx_mapping = {
     "python": ("https://docs.python.org/3", None),
 }
 
-# Slug anchors for level-1/2 headings, so the generated household-spec reference can link between its
+# Slug anchors for level-1/2/3 headings, so the generated household-spec reference can link between its
 # model sections (e.g. [Meta](#meta)).
-myst_heading_anchors = 2
+myst_heading_anchors = 3
 
 source_suffix = {
     ".rst": "restructuredtext",

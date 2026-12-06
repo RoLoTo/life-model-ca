@@ -9,9 +9,11 @@ Real household data belongs in the git-ignored `my-models/` directory; never com
 
 ## Start here
 
-- [AGENTS.md](AGENTS.md): architecture, conventions, landmines, how to run tests
-- [Modeling a household](docs/modeling-a-household.md): statements to spec to run to explain; the agent checklist and privacy rules
-- [Command line and Python API](docs/cli.md): every subcommand and flag, `--json`, exit codes, the MCP tools
+- [Ontario quickstart](docs/ontario-quickstart.md)
+- [Ontario household configurations](docs/ontario-households.md)
+- [Ontario optimization and replay](docs/ontario-optimization.md)
+- [Command line and Python API](docs/cli.md)
+- [AGENTS.md](AGENTS.md)
 
 ## Reference
 
@@ -21,13 +23,10 @@ Real household data belongs in the git-ignored `my-models/` directory; never com
 - [Outputs glossary](docs/outputs.md): model and agent frame columns, tax return fields, ledger and event kinds (generated)
 - [Configuration](docs/configuration.md): financial constants, scenarios, the economy, Monte Carlo
 
-## Examples
+## Examples and compatibility
 
-- [Example specs](src/life_model/spec/examples/): synthetic households (`life-model examples`)
-- [Example notebook](ExampleSimulation.ipynb): the low-level Python API end to end
-
-## Optional
-
-- [model-household skill](docs/agent-skills/model-household/SKILL.md): the household workflow as a Claude Code skill
-- [README](README.md): feature overview, dashboard, reinforcement learning, language-model adviser
+- [Synthetic Ontario specs](examples/canada/README.md)
+- [Inherited U.S. compatibility](docs/inherited.md)
+- [Modeling a U.S. household](docs/modeling-a-household.md)
+- [README](README.md)
 - [Contributing](CONTRIBUTING.md): development setup and tox targets

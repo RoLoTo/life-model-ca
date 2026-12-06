@@ -6,7 +6,7 @@
 """The docs that travel with the repo stay true.
 
 * every scenario name used in docs, the README and docstrings resolves via ``list_scenarios()``;
-* the README lists every packaged scenario;
+* the configuration guide lists every packaged scenario;
 * the generated constructor cheat sheet is current;
 * AGENTS.md, llms.txt and the docs link only to files that exist;
 * docs/cli.md documents every subcommand and flag;
@@ -74,16 +74,15 @@ class TestScenarioNames(unittest.TestCase):
         self.assertEqual(_scenario_mentions(text), {"recession", "stochastic", "boom", "x"})
         self.assertEqual(_scenario_mentions("scenario=scenario, --scenario NAME"), set())
 
-    def test_readme_lists_every_packaged_scenario(self):
-        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-        section = readme.split("### Configuration System", 1)[1].split("\n## ", 1)[0]
+    def test_configuration_guide_lists_every_packaged_scenario(self):
+        section = (REPO_ROOT / "docs" / "configuration.md").read_text(encoding="utf-8")
         missing = [name for name in list_scenarios() if f"`{name}`" not in section]
         self.assertEqual(missing, [])
 
-    def test_readme_dashboard_claims(self):
-        """The README describes the dashboard's real controls (no inflation slider exists)."""
-        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-        section = readme.split("### Dashboard", 1)[1].split("\n### ", 1)[0]
+    def test_inherited_dashboard_claims(self):
+        """The compatibility guide describes the dashboard's real controls (no inflation slider exists)."""
+        guide = (REPO_ROOT / "docs" / "inherited.md").read_text(encoding="utf-8")
+        section = guide.split("## Dashboard", 1)[1].split("\n## ", 1)[0]
         app = (REPO_ROOT / "dashboard" / "app.py").read_text(encoding="utf-8")
         self.assertNotIn("Inflation", app)
         self.assertIn("no separate inflation control", section)

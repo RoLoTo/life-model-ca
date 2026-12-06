@@ -1,6 +1,10 @@
+---
+orphan: true
+---
+
 # Proposed joint household optimizer
 
-**Status** — Draft for review.
+Historical design proposal. See [Ontario optimization and replay](ontario-optimization.md) for the shipped workflow.
 
 A user should be able to supply a native `HouseholdSpec`, vary several decisions together, and ask which verified plan best meets a stated objective. The first release targets sustainable retirement spending for a selected Ontario taxpayer. The existing simulator evaluates funding, taxes, and terminal obligations for each plan. The optimizer selects which plans to evaluate.
 

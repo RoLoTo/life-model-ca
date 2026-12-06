@@ -18,31 +18,17 @@ a simulation-grounded language-model adviser (`slm/`).
 
 ## Using the model (start here for household questions)
 
-Describe a household as a **household spec** (YAML/JSON) and drive it with the `life-model`
-command line or the matching Python functions. Do not read `src/` to model a household.
+For Ontario, start with the [synthetic quickstart](docs/ontario-quickstart.md) and the
+[Ontario household guide](docs/ontario-households.md). Describe the household in a YAML or JSON
+spec and use the `life-model` CLI or matching Python functions. Use the guides and spec reference
+to model households. See [optimization and replay](docs/ontario-optimization.md) for joint
+housing, debt and withdrawal searches.
 
-```bash
-life-model examples --copy married_homeowners my-models/h.yaml   # start from a synthetic example
-life-model validate my-models/h.yaml                             # errors and warnings, nothing runs
-life-model run my-models/h.yaml --out my-models/out              # summary + out/result.json
-life-model explain my-models/h.yaml --year 2035                  # one year in prose
-life-model reconcile my-models/h.yaml --year 2025                # a simulated year vs the filed return
-life-model compare my-models/h.yaml --set 'people[john].retirement_age=58'
-life-model montecarlo my-models/h.yaml --scenario stochastic --n 500
-```
-
-```python
-import life_model
-
-result = life_model.run("my-models/h.yaml", seed=1)  # RunResult
-print(life_model.explain(result, 2035))
-```
+The [inherited U.S. walkthrough](docs/modeling-a-household.md) covers the packaged U.S. specs.
 
 Every command takes `--json` (one JSON object on stdout) and exits 0 (ok), 2 (invalid input: the
 spec, an unknown example/scenario, a year outside the run) or 1 (runtime error). Docs:
 
-- [docs/modeling-a-household.md](docs/modeling-a-household.md): statements -> spec -> validate ->
-  run -> explain -> compare, the agent checklist and the privacy rules.
 - [docs/household-spec.md](docs/household-spec.md): every spec field (generated).
 - [docs/units-and-conventions.md](docs/units-and-conventions.md): percent vs fraction, annual vs
   monthly, nominal vs real, APR, what `None` and `"economy"` mean.
@@ -124,13 +110,14 @@ fixtures use only synthetic names (a test enforces an allowlist).
   income, accounts, FX pooling, housing conversions
   and corporate rules live in the Canadian modules. The regular household spec
   owns dates and scenario assumptions. For a full example and supported scope,
-  see [examples/canada/README.md](examples/canada/README.md).
+  see the [Ontario household guide](docs/ontario-households.md).
 - **Construction.** The recommended path is the household spec (`life_model.spec`):
   `build_model(load(path))` validates, canonicalizes list order and constructs agents in a fixed
   order (`spec/builder.py` docstring). Direct constructors remain the low-level API; keep their
   changes keyword-only with defaults, since the dashboard and RL code call them directly.
 - **Outputs.** `model.run()` returns a `RunResult` (`results.py`): model and agent frames,
-  `tax_returns` (`TaxReturn` per unit and year), the cash-flow `ledger` (every money movement),
+  `tax_returns` (`TaxReturn` per U.S. unit and year), `canadian_tax_returns` (Ontario personal
+  assessments), the cash-flow `ledger` (every money movement),
   typed `events`, balance sheets, `real_dollars()`, `explain(year)`, `conservation()`, and
   `to_json/to_csv/to_parquet/load`. `MonteCarlo` (`montecarlo.py`) runs seeded trials.
 - **Registries and stats.** Ownership links live in per-type registries (`registry.py`) keyed by
@@ -249,7 +236,7 @@ notes go in the git-ignored `CLAUDE.local.md`.
   balance due until April), so a plan contributes less than its amount when taxes are not withheld.
 - Results from older releases had correctness bugs (married-couple housing, FICA on retirement
   income, the RMD age table, and more). Investigate surprising numbers rather than papering over them.
-- The PyPI release can lag `main`; test against `pip install -e .`, or build the wheel the way CI's
-  build-and-smoke job does.
+- Install and test from the fork checkout with `pip install -e .` or build the wheel using the CI
+  build-and-smoke job.
 - `ProcessPoolExecutor` Monte Carlo needs a picklable top-level factory; it silently falls back to
   sequential runs otherwise.

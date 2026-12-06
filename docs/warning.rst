@@ -1,3 +1,5 @@
+:orphan:
+
 .. warning:: Beta software
     You are using a software that has not reached a stable version yet. Please
     beware that interfaces might change, APIs might disappear and general

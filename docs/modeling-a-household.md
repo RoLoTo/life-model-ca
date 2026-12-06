@@ -3,7 +3,8 @@
 This walkthrough takes a household from statements to a validated spec, a run, an explanation of
 any year and a comparison of a decision. It uses only the `life-model` command line (see
 [cli.md](cli.md)); the same steps work from Python with `life_model.run/validate/explain/compare`.
-The example is the synthetic `married_homeowners` household that ships with the package.
+This inherited U.S. guide uses the packaged synthetic `married_homeowners` household. See the
+[Ontario household guide](ontario-households.md) for the Canadian workflow.
 
 ## Where files go
 

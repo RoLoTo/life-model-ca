@@ -1,27 +1,16 @@
 # Command line, Python functions and MCP server
 
-Three thin layers over the same functions drive the simulator from a
-[household spec](household-spec.md): the `life-model` command line, the `life_model.run` /
-`validate` / `explain` / `compare` Python functions, and an optional MCP server for Claude Code,
-Claude Desktop and other MCP clients. None of them contains simulation logic; they load the spec,
-build it with `life_model.spec.build_model`, run it and read the
-[`RunResult`](outputs.md).
+Run a [household spec](household-spec.md) with the `life-model` command line,
+the Python functions in `life_model`, or the optional MCP server. Each uses
+the same spec builder and [result records](outputs.md).
 
 ## Command line
 
-`pip install life-model` installs the `life-model` console script; `python -m life_model` is the
-same program. `life-model --version` prints the version; `life-model COMMAND --help` lists a
-command's flags.
+[Installing this checkout](install.rst) provides the `life-model` console script. `python -m life_model` runs the same program.
+`life-model --version` prints the version. Use `life-model COMMAND --help` to list flags.
 
-```bash
-life-model examples --copy married_homeowners h.yaml
-life-model validate h.yaml
-life-model run h.yaml --out out --format json
-life-model explain h.yaml --year 2035
-life-model reconcile h.yaml --year 2025 --actuals my-models/2025-actuals.yaml
-life-model compare h.yaml --set 'people[john].retirement_age=58'
-life-model montecarlo h.yaml --scenario stochastic --n 1000 --seed 7 --out mc
-```
+Start with the [Ontario quickstart](ontario-quickstart.md). The
+[inherited U.S. walkthrough](modeling-a-household.md) uses the packaged U.S. examples.
 
 ### Common flags
 
@@ -58,7 +47,7 @@ the whole result: `--format json` (default) writes `DIR/result.json` (one docume
 deflators, the spec, every tax return, the model and agent frames, the ledger, the events and the
 balance sheets); `csv` writes `model.csv`, `agents.csv`, `ledger.csv`, `events.csv`,
 `balance_sheets.csv`, `tax_returns.csv` and `meta.json`; `parquet` writes the same tables as
-Parquet (needs `pip install 'life-model[parquet]'`; `RunResult.load(DIR)` reads it back). See
+Parquet (needs `pip install '.[parquet]'`; `RunResult.load(DIR)` reads it back). See
 [outputs.md](outputs.md) for every column. `--out` refuses a directory inside `src/` or inside the
 installed package: outputs describe a household and belong in a git-ignored place such as
 `my-models/`.
@@ -91,7 +80,7 @@ account), each tax return line by line, the change in net worth, and the year's 
 
 `life-model reconcile SPEC --year Y [--actuals FILE]`
 
-Runs the household through year `Y` and compares the year with the household's real documents:
+Runs the household through year `Y` and compares it with U.S. records, including
 the filed Form 1040 and schedule lines (by that year's line numbers), W-2 and 1099 boxes, paystub
 amounts, the state return and year-end statement balances. The records come from the spec's
 `actuals` block or from `--actuals FILE` (YAML/JSON: `{2025: records}`, or one year's records).
@@ -142,62 +131,10 @@ the path is dotted keys with list selectors (`people[0].age`, `people[jane].age`
 
 ### `optimize`
 
-Search a native household spec with a separate YAML or JSON request passed to `--search`. The synthetic example varies linked
-sale and purchase dates, mortgage terms, and withdrawal order together.
-
-```bash
-life-model optimize examples/canada/joint-optimizer-household.yaml \
-  --search examples/canada/joint-optimizer-search.yaml --out my-models/joint-search
-```
-
-Use `sampler: grid` to walk the configured choices in order or install the optional
-`life-model[optimize]` extra and use `sampler: tpe` for seeded proposals. `budget` limits the
-number of distinct plans evaluated. By default both samplers score every proposed plan and scenario
-at whole-dollar resolution and use one worker.
-
-Set `resolution_cad` above 1 for a faster initial spending bracket. A bounded grid then samples
-the catalog across all axes and refines leading combinations with adjacent single-axis and paired
-changes. An exhaustive grid keeps whole-dollar scoring. `workers` controls ordered process batches.
-TPE proposals are repeatable for the same seed and batch settings.
-
-Set `finalists` to shortlist leading plans after downside screening. The optimizer rechecks the
-shortlist at whole-dollar resolution and can check additional candidates when the initial shortlist
-fails verification. Only an exact result can qualify. The output reports `verified_count`, and a
-candidate outside exact verification has `qualifies: null` and only its initial base score.
-The result is complete when every configured candidate was verified. Omit `finalists` to verify
-all proposed candidates. The winner's budgets for the base case and each required downside are
-replayed with strict conservation checks.
-
-`--out` writes an optimizer archive to an empty directory, including
-`search-result.json`, the original household and request, and the running
-engine's source and dependency pins. The result includes the winner's
-native spec before adding its living budget. Keep household archives in
-a private directory.
-
-Use the Python version, platform, architecture, and packages recorded in
-the archive. The bundled executable launcher checks file integrity
-before loading the archived runtime. Establish authenticity through a trusted source.
-
-```sh
-python -I "$archive/replay.py" --check
-python -I "$archive/replay.py" --output /tmp/replayed-search
-python -I "$archive/replay.py" --mode winner --output /tmp/verified-winner
-```
-
-Search mode repeats the recorded proposals and exact verification using the
-archived household and settings. Winner mode verifies only the recorded
-plan and its scenario results. Use search mode to reproduce a no-winner
-archive. Both modes write to a new directory outside the archive.
-
-In Python, use `life_model.optimize.load_request(path)` and
-`life_model.optimize.optimize(spec, request)` for the same search. For a custom
-search space or evaluator, `life_model.search_pipeline.SearchPipeline` accepts
-a decision-to-candidate compiler and a `ScenarioEvaluator` that scores ordered
-batches. It runs grid refinement or Optuna phases, optionally polishes proposed
-decisions, and screens and verifies finalists. The caller supplies its scenario
-names and floors, evaluation and ranking hooks, and any refinement rules.
-`life_model.search.evaluate_ordered` can send serializable tasks to a caller-managed
-executor while preserving candidate order.
+`life-model optimize SPEC --search REQUEST [--out DIR]` runs a joint household search.
+`--search` supplies the request and `--out` writes an archive to an empty directory.
+See [Ontario optimization and replay](ontario-optimization.md) for the request, result
+and archive workflow.
 
 ### `montecarlo`
 
@@ -225,7 +162,7 @@ copies it to `DEST` (a file, or a directory to copy `NAME.yaml` into; `--force` 
 
 ### `mcp`
 
-`life-model mcp` serves the tools below over MCP on stdio (needs `pip install 'life-model[mcp]'`).
+`life-model mcp` serves the tools below over MCP on stdio (needs `pip install '.[mcp]'`).
 
 ### JSON output and exit codes
 
@@ -270,17 +207,11 @@ definitions (whose input schema is `life_model.spec.json_schema()`):
 
 ```python
 import life_model
-from life_model import api
 
-result = life_model.run("my-models/h.yaml", seed=1, years=30)  # RunResult
-findings = life_model.validate("my-models/h.yaml")  # list[Finding]
-print(life_model.explain(result, 2035))  # markdown
-comparison = life_model.compare("my-models/h.yaml", {"people": {"jane": {"retirement_age": 62}}})
-print(comparison.to_dict()["deltas"])
-mc = api.run_montecarlo("my-models/h.yaml", n=500, scenario="stochastic", seed=7)
-print(api.montecarlo_summary(mc)["success_rate"])
-report = life_model.reconcile("my-models/h.yaml", 2025)  # ReconciliationReport
-print(report.to_markdown())
+spec = "examples/canada/ontario-projection.json"
+findings = life_model.validate(spec)
+result = life_model.run(spec, seed=1, checks="strict", collect_positions=True)
+print(result.canadian_tax_returns)
 ```
 
 A spec argument may be a `HouseholdSpec`, a dict, YAML/JSON text or a path. `run`, `explain`,
@@ -288,17 +219,22 @@ A spec argument may be a `HouseholdSpec`, a dict, YAML/JSON text or a path. `run
 the command line (`run`, `compare` and `api.run_montecarlo` also `real_dollars`). Errors: `SpecValidationError`
 (`.findings`) for an invalid spec, `api.InputError` for other bad input; both are `ValueError`s.
 `api.summarize(result)`, `api.apply_change(spec, patch, sets=[...])`, `api.merge_patch` and
-`api.set_path` are the building blocks the command line uses.
+`api.set_path` are the building blocks the command line uses. See
+[reconciliation](reconciliation.md) for `life_model.reconcile` and
+[configuration](configuration.md#monte-carlo-studies) for Monte Carlo assumptions.
 
 ## MCP server
 
 `life_model/mcp.py` exposes the functions as MCP tools over stdio, using the official MCP Python
-SDK (the optional `mcp` extra):
+SDK. Install the optional `mcp` extra from the fork checkout.
 
 ```bash
-pip install 'life-model[mcp]'
-claude mcp add life-model -- life-model mcp       # Claude Code; or python -m life_model.mcp
+python -m pip install '.[mcp]'
 ```
+
+In an MCP client, register the installed `life-model` executable with the `mcp`
+argument and stdio transport. In Claude Code the registration command is
+`claude mcp add life-model -- life-model mcp`.
 
 | Tool | Does |
 |---|---|
