@@ -6,7 +6,7 @@ supply scoring and can evaluate a batch serially or use an existing executor.
 
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, MutableMapping, Sequence
 from concurrent.futures import Executor
-from itertools import product
+from itertools import combinations, product
 from math import prod
 from random import Random
 from typing import TYPE_CHECKING
@@ -58,6 +58,29 @@ def sample_grid(shape: Indices, *, count: int, seed: int) -> list[Indices]:
             seen.add(vector)
             chosen.append(vector)
     return chosen
+
+
+def grid_neighbors(
+    shape: Indices,
+    indices: Indices,
+    *,
+    radius: int = 1,
+    include_pairwise: bool = True,
+    all_values: Sequence[bool] | None = None,
+) -> Iterator[Indices]:
+    """Propose adjacent single-axis choices, followed by paired changes in axis order."""
+    complete = all_values if all_values is not None else (False,) * len(shape)
+    alternatives = []
+    for axis, (size, current, use_all) in enumerate(zip(shape, indices, complete, strict=True)):
+        available = range(size) if use_all else range(max(0, current - radius), min(size, current + radius + 1))
+        choices = [value for value in available if value != current]
+        alternatives.append(choices)
+        for value in choices:
+            yield indices[:axis] + (value,) + indices[axis + 1 :]
+    if include_pairwise:
+        for first, second in combinations(range(len(shape)), 2):
+            for left, right in product(alternatives[first], alternatives[second]):
+                yield indices[:first] + (left,) + indices[first + 1 : second] + (right,) + indices[second + 1 :]
 
 
 def evaluate_ordered[T, E](

@@ -440,11 +440,14 @@ def search_spending(
     cash_reserve: Decimal = _ZERO,
     seed: int = 1,
     ending: EndingTargets | None = None,
+    resolution_cad: int = 1,
 ) -> SpendingSearch:
-    """Bracket a fixed plan's feasible budget in whole dollars, assuming feasibility is monotone."""
+    """Bracket a plan's feasible budget to the requested whole-dollar resolution."""
     spec, index_pct, cash_reserve, ending = _settings(spec, person, from_year, index_pct, cash_reserve, ending)
     if not isinstance(upper_bound, int) or upper_bound <= 0:
         raise ValueError("The spending search needs a positive whole-dollar upper bound")
+    if not isinstance(resolution_cad, int) or resolution_cad < 1:
+        raise ValueError("The spending search needs a positive whole-dollar resolution")
 
     def trial(amount: int) -> SpendingTrial:
         return _evaluate(spec, person, from_year, D(amount), index_pct, cash_reserve, seed, ending)
@@ -456,7 +459,7 @@ def search_spending(
     if rejected.gap is None:
         return SpendingSearch(rejected, None)
     low, high = 0, upper_bound
-    while high - low > 1:
+    while high - low > resolution_cad:
         mid = (low + high) // 2
         candidate = trial(mid)
         if candidate.gap is None:

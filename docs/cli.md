@@ -152,9 +152,21 @@ life-model optimize examples/canada/joint-optimizer-household.yaml \
 
 Use `sampler: grid` to walk the configured choices in order or install the optional
 `life-model[optimize]` extra and use `sampler: tpe` for seeded proposals. `budget` limits the
-number of distinct plans evaluated. Both samplers evaluate the configured scenarios at whole-dollar
-resolution. A plan must clear every supplied downside spending floor to qualify. The winner's
-budgets for the base case and each required downside are replayed with strict conservation checks.
+number of distinct plans evaluated. By default both samplers score every proposed plan and scenario
+at whole-dollar resolution and use one worker.
+
+Set `resolution_cad` above 1 for a faster initial spending bracket. A bounded grid then samples
+the catalog across all axes and refines leading combinations with adjacent single-axis and paired
+changes. An exhaustive grid keeps whole-dollar scoring. `workers` controls ordered process batches.
+TPE proposals are repeatable for the same seed and batch settings.
+
+Set `finalists` to shortlist leading plans after downside screening. The optimizer rechecks the
+shortlist at whole-dollar resolution and can check additional candidates when the initial shortlist
+fails verification. Only an exact result can qualify. The output reports `verified_count`, and a
+candidate outside exact verification has `qualifies: null` and only its initial base score.
+The result is complete when every configured candidate was verified. Omit `finalists` to verify
+all proposed candidates. The winner's budgets for the base case and each required downside are
+replayed with strict conservation checks.
 
 `--out` writes `search-result.json` to an empty directory. The result includes the search
 request, candidate decisions, scenario outcomes, and the winner's native spec before adding its
@@ -162,14 +174,13 @@ living budget. Keep outputs for a real household in an ignored directory.
 
 In Python, use `life_model.optimize.load_request(path)` and
 `life_model.optimize.optimize(spec, request)` for the same search. For a custom
-search space or evaluator, `life_model.search` provides `grid_indices`,
-`sample_grid`, `evaluate_grid`, and `run_tpe_trials`. Supply your own
-decision-to-candidate compiler, batch evaluator, and, for TPE, an Optuna study,
-decision proposer, and score function. Carry the study and result cache across
-TPE phases to retain prior feedback. `evaluate_ordered` can send serializable
-tasks to a caller-managed executor while preserving candidate order.
-`passes_floors` checks required scenarios using feasible scores and treats
-missing scores as failures.
+search space or evaluator, `life_model.search_pipeline.SearchPipeline` accepts
+a decision-to-candidate compiler and a `ScenarioEvaluator` that scores ordered
+batches. It runs grid refinement or Optuna phases, optionally polishes proposed
+decisions, and screens and verifies finalists. The caller supplies its scenario
+names and floors, evaluation and ranking hooks, and any refinement rules.
+`life_model.search.evaluate_ordered` can send serializable tasks to a caller-managed
+executor while preserving candidate order.
 
 ### `montecarlo`
 

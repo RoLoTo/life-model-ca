@@ -68,3 +68,23 @@ def test_base_changes_precede_decisions_and_no_winner_is_valid():
     candidate = result["candidates"][0]
     assert candidate["scenarios"]["base"]["annual_spending"] == 107334
     assert candidate["scenarios"]["higher_mortgage_rate"]["annual_spending"] < 149000
+
+
+@pytest.mark.parametrize("sampler", ["grid", "tpe"])
+def test_staged_request_runs_ordered_parallel_batches_and_verifies_reported_budget(sampler):
+    if sampler == "tpe":
+        pytest.importorskip("optuna")
+    request = load_request(REQUEST).model_dump(by_alias=True)
+    request.update(sampler=sampler, budget=6, resolution_cad=2000, workers=2, finalists=1)
+    request["scenarios"]["higher_mortgage_rate"]["minimum_spending"] = 100000
+    search = optimize(HOUSEHOLD, SearchRequest.model_validate(request))
+    assert search["evaluated_count"] <= 6
+    assert not search["complete"]
+    assert search["verified_count"] == sum(candidate["qualifies"] is not None for candidate in search["candidates"])
+    assert search["winner"]["qualifies"]
+    assert search["winner"]["scenarios"]["higher_mortgage_rate"]["annual_spending"] >= 100000
+
+    # The selected candidate has exactly the same report as a whole-dollar search.
+    exact = optimize(HOUSEHOLD, load_request(REQUEST))
+    replay = next(row for row in exact["candidates"] if row["decisions"] == search["winner"]["decisions"])
+    assert search["winner"]["scenarios"] == replay["scenarios"]

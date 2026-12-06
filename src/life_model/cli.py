@@ -410,7 +410,8 @@ def _optimize(args: argparse.Namespace) -> tuple[dict, str]:
         raise api.InputError(f"Optimizer output directory must be empty: {out}")
     request = load_request(args.search)
     result = optimize(_spec_source(args), request)
-    result["search_request"] = request.model_dump(mode="json", by_alias=True, exclude_none=True)
+    stage_defaults = {"resolution_cad", "workers"} - request.model_fields_set
+    result["search_request"] = request.model_dump(mode="json", by_alias=True, exclude_none=True, exclude=stage_defaults)
     result["engine_version"] = __version__
     files: list[str] = []
     if out is not None:
