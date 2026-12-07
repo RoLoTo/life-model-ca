@@ -70,7 +70,7 @@ The Python interface also accepts caller-supplied proposal and evaluation hooks.
 
 ## Private integration and replay
 
-The public repository owns the native evaluator, search machinery, and synthetic example. The caller owns its facts, domain builders, scenario composition, eligible levers, anchors and polish rules, and interpretation of the results. The Personal Finances adapter continues to compile each candidate from its private source inputs and to enforce opening facts and locked decisions. Its CLI delegates search through the Python interface and continues to own price-tier orchestration, reporting, and archive layout.
+The public repository owns the native evaluator, search machinery, and synthetic example. The caller owns its facts, domain builders, scenario composition, eligible levers, anchors and polish rules, and interpretation of the results. The caller's adapter continues to compile each candidate from its private source inputs and to enforce opening facts and locked decisions. Its CLI delegates search through the Python interface and continues to own price-tier orchestration, reporting, and archive layout.
 
 Preserve both samplers, CLI defaults and output fields, deterministic proposal order for the same settings, and downside eligibility. Compare against the existing synthetic grid and TPE fixtures. Verify contender ordering, no-winner behavior, and exact replay of the winner. If public defaults differ from the current private defaults, the compatibility caller supplies its current settings explicitly.
 
@@ -79,7 +79,7 @@ Historical bundles keep their own replay path and pinned runtime. New bundles sh
 ## First implementation checkpoint
 
 1. Validate the interface against one synthetic example whose transaction timing, financing, and withdrawal policy can all vary. Use both samplers and include a downside that disqualifies at least one otherwise feasible candidate.
-2. Add a compatibility caller in Personal Finances after the public path works. Run both paths on the existing synthetic fixtures before making the new path the default.
+2. Add a compatibility caller after the public path works. Run both paths on the existing synthetic fixtures before making the new path the default.
 3. Review the fixture results and archive compatibility before repinning the private CLI to the public implementation.
 
 Native requests and the Python adapter use `life_model.search_pipeline` for
