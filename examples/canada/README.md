@@ -5,9 +5,9 @@ Start with the [Ontario quickstart](../../docs/ontario-quickstart.md) and
 
 | Input | Demonstrates |
 | --- | --- |
-| [ontario-projection.json](ontario-projection.json) | Options, USD cash, share settlement, corporate interest and dividends, and a RRIF withdrawal |
+| [ontario-retirement-2026.json](ontario-retirement-2026.json) | Two years of retirement spending funded by withdrawals |
+| [ontario-projection.json](ontario-projection.json) | [Employee equity and corporation example](../../docs/ontario-integrated-example.md) with USD cash, share settlement, interest and dividends |
 | [ontario-payroll-2026.json](ontario-payroll-2026.json) | Inputs to the standalone payroll prototype in `life_model.canada.shadow` |
-| [ontario-retirement-2026.json](ontario-retirement-2026.json) | An Ontario personal income tax projection |
 | [registered-accounts.json](registered-accounts.json) | RRSP, RRIF and TFSA transactions |
 | [ontario-rrsp-reserve.json](ontario-rrsp-reserve.json) | An RRSP contribution with cash reserved for it |
 | [cash-funded-closing.json](cash-funded-closing.json) | Purchase funding and closing costs |

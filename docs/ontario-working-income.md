@@ -1,6 +1,7 @@
 # Ontario working income and CCPCs
 
-Start with the [Ontario quickstart](ontario-quickstart.md) for dated option funding,
+The [worked employee equity and corporation example](ontario-integrated-example.md)
+shows dated option funding,
 share settlement, corporate interest and a dividend in one synthetic spec. For cash
 already included in the opening position, use a dated `ontario_tax_statement` event
 to record year-to-date tax facts.

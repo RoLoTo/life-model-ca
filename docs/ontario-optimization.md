@@ -1,21 +1,57 @@
 # Ontario optimization and replay
 
-Run the [Ontario quickstart](ontario-quickstart.md) first to verify the installation and see the native household workflow.
+The [retirement quickstart](ontario-quickstart.md) compares one change at a
+time. Here, a different synthetic retiree compares a move date, a mortgage
+repayment period and the order of account withdrawals together.
 
 ## Joint search
 
-Search a native household spec with a separate YAML or JSON request passed to `--search`.
-The synthetic [household](../examples/canada/joint-optimizer-household.yaml) and
-[request](../examples/canada/joint-optimizer-search.yaml) vary linked sale and purchase dates,
-mortgage terms and withdrawal order together.
+**Which plan supports the most spending if it also has to work at a higher
+mortgage rate?** The [example household](../examples/canada/joint-optimizer-household.yaml)
+models one year, 2027. Its [search request](../examples/canada/joint-optimizer-search.yaml)
+tests eight combinations. The base mortgage rate is 2%, and the higher-rate
+scenario uses 6%. Each plan has to cover at least C$105,990 of spending in the
+higher-rate scenario to qualify.
 
-```bash
+The first run uses the shipped minimum. The second changes only that minimum
+to C$106,000. Run both from the repository root in the same shell with the
+[installed fork](install.rst) and virtual environment active.
+
+```sh
 workspace=$(mktemp -d)
 archive="$workspace/joint-search"
-life-model optimize examples/canada/joint-optimizer-household.yaml \
-  --search examples/canada/joint-optimizer-search.yaml --out "$archive"
+household=examples/canada/joint-optimizer-household.yaml
+request=examples/canada/joint-optimizer-search.yaml
+
+life-model optimize "$household" --search "$request" --out "$archive"
+
+sed 's/minimum_spending: 105990/minimum_spending: 106000/' "$request" > "$workspace/higher-floor.yaml"
+life-model optimize "$household" --search "$workspace/higher-floor.yaml" --out "$workspace/higher-floor"
 ```
 
+| Result in 2027 (nominal CAD) | Shipped request | Higher minimum |
+| --- | --- | --- |
+| Required spending at 6% | C$105,990 | C$106,000 |
+| Plans that qualify | 2 of 8 | 0 of 8 |
+| Selected plan | April move, 20-year repayment period, TFSA before RRSP | No qualifying plan |
+| Selected plan's spending at 2% | C$107,334 | — |
+| Selected plan's spending at 6% | C$105,992 | — |
+
+The search ranks qualifying plans by spending in the base case. The chosen
+plan clears the shipped minimum by C$2. Raising the minimum leaves every
+plan below the required spending level at 6%. Both runs evaluate the same
+eight plans. These results apply to this one-year scenario and its
+[year-end cash requirements](#retirement-spending-search).
+
+Open `search-result.json` in each output directory. Under `candidates`,
+compare the spending results for `base` and `higher_mortgage_rate` and
+check `qualifies`. The shipped winner's base case is limited by the
+year-end cash reserve, which includes cash set aside for the mortgage
+balance still recorded at year end.
+
+### Search settings
+
+Pass the household spec and a separate YAML or JSON request with `--search`.
 Use `sampler: grid` to walk the configured choices in order or install the optional
 `optimize` extra from the checkout (see [Installation](install.rst)) and use `sampler: tpe` for seeded proposals. `budget` limits the
 number of distinct plans evaluated. By default both samplers score every proposed plan and scenario

@@ -1,14 +1,11 @@
 # Ontario retirement income and tax
 
-Run the synthetic scenario with:
-
-```sh
-life-model run examples/canada/ontario-retirement-2026.json --seed 1 --checks strict --out "$(mktemp -d)" --format json
-```
+Run the [retirement quickstart](ontario-quickstart.md) to see the synthetic
+projection and find the year's tax assessment in its results.
 
 The household opts into the policy through `meta.ontario_retirement_tax`.
-This example models one full-year Ontario resident with ordinary interest
-and registered withdrawals. For multi-taxpayer cases, see
+The example models an Ontario resident whose taxable income comes from
+registered withdrawals. For multi-taxpayer cases, see
 [Ontario household configurations](ontario-households.md).
 The age and eligible RRIF pension amounts, federal basic personal amount,
 Ontario surtax, Ontario tax reduction and health premium use the return’s

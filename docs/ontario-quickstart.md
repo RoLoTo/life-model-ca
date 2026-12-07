@@ -1,24 +1,68 @@
 # Ontario quickstart
 
-From the repository root, with the fork [installed](install.rst) and the virtual
-environment active, run the [synthetic integrated spec](../examples/canada/ontario-projection.json).
+Can a fictional Ontario retiree cover C$2,000 a month for two years? **Yes, in
+this projection.** The model covers the requested spending in 2026 and 2027,
+and the bank balance at the end of 2027 is C$14,041.
+
+## Run the projection
+
+The [retirement example](../examples/canada/ontario-retirement-2026.json) uses
+these starting assumptions.
+
+| Input | Assumption |
+| --- | --- |
+| Person and period | An Ontario resident, age 71 at the start of 2026, modeled through December 2027 |
+| Opening balances | C$1,000 in the bank and C$600,000 in a registered retirement income fund (RRIF) |
+| Living expenses | C$24,000 per year, with no spending growth |
+| Income and growth | RRIF withdrawals fund spending. The example assumes no wages, public pensions, bank interest or investment growth. |
+| Taxes | The example uses 2026 tax parameters in both years and sets a payment date for each assessment. |
+
+From the repository root, with Life Model Canada [installed](install.rst) and
+the virtual environment active, run:
 
 ```sh
-spec=examples/canada/ontario-projection.json
+spec=examples/canada/ontario-retirement-2026.json
 out=$(mktemp -d)
 life-model validate "$spec"
-life-model run "$spec" --seed 1 --checks strict --collect month --collect-positions --out "$out"
+life-model run "$spec" --seed 1 --checks strict --out "$out"
 ```
 
-The spec starts in December 2026 and runs through 2027. It funds an employee option
-exercise in USD, recognizes the benefit the following month, and settles the share sale.
-It also books corporate interest and a dividend, converts an RRSP to a RRIF, and
-withdraws registered income.
+The report shows C$48,000 in total spending and no bills carried as debt.
+Amounts in this guide are nominal Canadian dollars. Balances in the tables
+are rounded to the nearest dollar.
 
-Open `result.json` in the output directory. Inspect `canadian_tax_returns` for Ontario
-personal tax by year, `ledger` for the flows that changed balances, and `monthly_positions`
-for signed closing balances by account. Strict checks verify engine invariants during the
-run. See the [outputs glossary](outputs.md#canadian-tax-returns) for record details.
+Open `result.json` in the output directory and look under
+[`canadian_tax_returns`](outputs.md#canadian-tax-returns). The 2027 return
+shows C$1,089.89 outstanding and a modeled payment date in 2028. The closing
+bank balance is measured before that payment.
 
-Continue with [configuring an Ontario household](ontario-households.md) or
-[optimization and replay](ontario-optimization.md).
+## Change one spending decision
+
+What if the retiree spends C$2,500 a month? In the same shell, change annual
+spending to C$30,000 and use the same seed:
+
+```sh
+life-model compare "$spec" --seed 1 --checks strict \
+  --set 'people[synthetic].spending.amount_annual=30000'
+```
+
+| Projected result | C$2,000 per month | C$2,500 per month |
+| --- | ---: | ---: |
+| Total living expenses, 2026–2027 | C$48,000 | C$60,000 |
+| Bank balance at the end of 2027 | C$14,041 | C$2,041 |
+| Net worth at the end of 2027 | C$550,581 | C$538,581 |
+| Years with bills carried as debt | 0 | 0 |
+
+Both budgets are funded over the modeled two years. The higher budget uses
+C$12,000 more of the bank balance over that period. The model schedules the
+same 2027 tax payment in both runs. Compare the remaining cash with that
+payment when reading the year-end results.
+
+## Continue from here
+
+- [Compare several housing and funding choices at once](ontario-optimization.md#joint-search)
+  and see what happens when a higher mortgage rate threatens the spending budget.
+- [Configure an Ontario household](ontario-households.md) or look up a field in the
+  [household schema](household-spec.md).
+- [Run the employee equity and corporation example](ontario-integrated-example.md)
+  to follow option funding, share proceeds and dividends in one projection.

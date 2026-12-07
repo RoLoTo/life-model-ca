@@ -2,9 +2,30 @@
 Life Model Canada
 =================
 
-Life Model Canada projects household cash flows, balances and taxes month by month
-from a YAML or JSON household spec. The Canadian workflow covers Ontario. Start
-with the synthetic quickstart, then choose a guide for the decisions you want to model.
+Can an Ontario retiree cover C$2,000 a month?
+=============================================
+
+**Yes, for the two years in this synthetic example.** Withdrawals from a
+retirement income fund cover living expenses.
+
+.. list-table:: Synthetic Ontario projection
+   :header-rows: 1
+
+   * - Requested spending
+     - Bills carried as debt
+     - Bank balance at the end of 2027
+   * - C$2,000 per month in 2026–2027
+     - None
+     - C$14,041
+
+Amounts are nominal Canadian dollars, rounded to the nearest dollar.
+The bank balance is before a modeled tax payment scheduled in 2028.
+
+:doc:`Run the retirement example and compare a higher budget <ontario-quickstart>`.
+For decisions that interact, :doc:`compare housing plans against a higher-rate test <ontario-optimization>`.
+
+Life Model Canada projects household cash flows, balances and taxes month by
+month. The Canadian workflow covers Ontario.
 
 .. toctree::
    :maxdepth: 1
@@ -23,6 +44,7 @@ with the synthetic quickstart, then choose a guide for the decisions you want to
    ontario-retirement-tax
    ontario-housing
    ontario-optimization
+   ontario-integrated-example
 
 .. toctree::
    :maxdepth: 1

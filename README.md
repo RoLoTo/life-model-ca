@@ -1,19 +1,24 @@
 # Life Model Canada
 
-`life-model-ca` is an independent fork for monthly household financial projections.
-Its Canadian tax and cash-flow workflows model Ontario residents, including households with
-multiple configured Ontario taxpayers. They cover Canadian working and retirement income,
-registered and taxable accounts, property and debt, and selected transactions for a wholly
-owned CCPC. See [Ontario household configurations](docs/ontario-households.md) for the
-supported cases and assumptions.
+## Can an Ontario retiree cover C$2,000 a month?
 
-## Start with Ontario
+In this two-year synthetic projection, **yes**. Withdrawals from a retirement
+income fund cover living expenses, and the model carries no unpaid bills as debt.
+
+| Requested spending | Time modeled | Bank balance at the end |
+| --- | --- | --- |
+| C$2,000 a month | 2026–2027 | C$14,041 |
+
+Amounts are nominal Canadian dollars, rounded to the nearest dollar.
+The bank balance is before a modeled tax payment scheduled in 2028.
 
 1. [Install from this fork](docs/install.rst) with Python 3.12 or newer.
-2. [Run the synthetic Ontario quickstart](docs/ontario-quickstart.md) and inspect its tax,
-   cash-flow and account records.
-3. [Search and replay a synthetic plan](docs/ontario-optimization.md) when comparing
-   housing, financing and withdrawal choices.
+2. [Run the retirement example and change one spending decision](docs/ontario-quickstart.md).
+3. [Compare housing plans against a higher-rate test](docs/ontario-optimization.md#joint-search).
+
+Life Model Canada projects household cash flows, balances and taxes month by
+month. Its Canadian tax and cash-flow workflows cover
+[Ontario households](docs/ontario-households.md).
 
 ## Task guides
 
@@ -22,6 +27,7 @@ supported cases and assumptions.
 - [Set up RRSP, RRIF and TFSA accounts](docs/registered-accounts.md)
 - [Project CPP, OAS and retirement income](docs/ontario-retirement-tax.md)
 - [Model property, mortgages and bridge debt](docs/ontario-housing.md)
+- [Run an example with employee equity and a corporation](docs/ontario-integrated-example.md)
 - [Browse the synthetic Ontario specs](examples/canada/README.md)
 
 ## Reference
