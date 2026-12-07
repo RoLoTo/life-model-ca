@@ -623,7 +623,7 @@ class RunResult:
                 people.update(dict(zip(persons["AgentID"], persons["Name"], strict=False)))
 
         def who(agent_id) -> str:
-            if agent_id is None or (isinstance(agent_id, float) and pd.isna(agent_id)):
+            if pd.isna(agent_id) or agent_id == "":
                 return ""
             name = people.get(agent_id) or people.get(int(agent_id))
             return f" ({name})" if name else ""
@@ -631,8 +631,8 @@ class RunResult:
         def grouped(frame: pd.DataFrame, by: list[str]) -> list[tuple]:
             if frame.empty:
                 return []
-            frame = frame.fillna({column: "" for column in by})
-            summed = frame.groupby(by, sort=False)["amount"].sum().reset_index()
+            frame = frame.fillna({column: "" for column in by if column != "agent_id"})
+            summed = frame.groupby(by, sort=False, dropna=False)["amount"].sum().reset_index()
             return [tuple(row) for row in summed.itertuples(index=False)]
 
         lines.append("## Income")

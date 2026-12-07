@@ -300,6 +300,13 @@ class TestExplain(CliTestCase):
         self.assertEqual(payload["year"], 2027)
         self.assertIn("## Net worth", payload["markdown"])
 
+    def test_explain_ontario_income_without_person_attribution(self):
+        spec = REPO_ROOT / "examples" / "canada" / "ontario-projection.json"
+        code, out, err = invoke("explain", str(spec), "--seed", "1", "--year", "2027")
+        self.assertEqual(code, 0, msg=err)
+        self.assertIn("- vest from Employee option acquisition: ", out)
+        self.assertIn("- interest from Corporate deposit interest: ", out)
+
     def test_year_outside_the_run(self):
         code, payload = invoke_json("explain", str(self.spec_path), "--year", "1999", "--years", "2")
         self.assertEqual(code, cli.EXIT_INVALID)
