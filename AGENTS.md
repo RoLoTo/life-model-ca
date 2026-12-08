@@ -157,9 +157,8 @@ fixtures use only synthetic names (a test enforces an allowlist).
 ```bash
 python3.12 -m venv .venv                     # Python 3.12+ (CI runs 3.12, 3.13, 3.14)
 .venv/bin/pip install -e . -r requirements.txt -r requirements-dev.txt
-.venv/bin/python -m pytest src/life_model/tests -m "not notebooks"            # core suite
-.venv/bin/python -m pytest src/life_model/tests -m notebooks                  # example notebook
-.venv/bin/python -m pytest dashboard/tests deepqlearning/tests slm/tests -m "not slow and not notebooks"
+.venv/bin/python -m pytest src/life_model/tests
+.venv/bin/python -m pytest dashboard/tests deepqlearning/tests slm/tests -m "not slow"
 .venv/bin/ruff check src/life_model dashboard deepqlearning && .venv/bin/ruff format --check src/life_model dashboard deepqlearning
 .venv/bin/sphinx-build -W -b html docs /tmp/life-model-docs
 ```
@@ -168,7 +167,7 @@ Dashboard tests need `-r dashboard/requirements-dash.txt`; RL and adviser tests 
 `-r deepqlearning/requirements-rl.txt` (torch). Tests live inside the package at
 `src/life_model/tests/`; run pytest from the repo root (docs-staleness tests read `docs/`). CI
 (`.github/workflows/python-tox.yml`) runs tox `py312`-`py314`, `lint` (ruff, pinned in `tox.ini`
-and `.pre-commit-config.yaml`), `type` (mypy, non-blocking), `notebooks`, `dashboard`,
+and `.pre-commit-config.yaml`), `type` (mypy, non-blocking), `dashboard`,
 `deepqlearning`, a slow RL smoke job, and **build-and-smoke**, which builds the wheel, installs it in
 a clean venv and runs the `life-model` console script end to end; `docs.yml` builds Sphinx with
 warnings as errors. The `slm` tox env is not in CI: run `slm/tests` yourself when touching `slm/`. Don't run `-m slow` tests or RL
@@ -201,7 +200,7 @@ notes go in the git-ignored `CLAUDE.local.md`.
   negative balances, no taxable draw while cash sits above the floor, contribution limits, RMDs,
   FICA, return identities), check sign and magnitude sanity and year alignment; compare before
   and after in a scratch worktree, and explain every changed number. Tax changes must keep the
-  household goldens (`src/life_model/tests/goldens/households/`) green. Update notebook outputs or
+  household goldens (`src/life_model/tests/goldens/households/`) green. Update
   golden frames deliberately, and say in the PR why each number moved.
 - **Financial constants** (brackets, limits, wage bases, premiums) must come from primary sources
   (IRS, SSA, CMS, state revenue departments) and carry `# vintage: <year>, source: <doc>` comments.

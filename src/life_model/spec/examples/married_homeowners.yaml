@@ -1,5 +1,4 @@
-# Synthetic example household (not real data): the John and Jane family from ExampleSimulation.ipynb,
-# married homeowners with a child. Load it with life_model.spec.load_example("married_homeowners").
+# Synthetic example household: married homeowners with a child. Load it with life_model.spec.load_example("married_homeowners").
 spec_version: 1
 meta:
   name: Married homeowners

@@ -34,10 +34,9 @@ We use [tox](https://tox.wiki) as the local and CI runner. Common targets:
 
 | Command | What it does |
 | --- | --- |
-| `tox` | Unit tests on the current Python (`py312`–`py314`), excludes notebooks |
+| `tox` | Unit tests on the current Python (`py312`–`py314`) |
 | `tox -e lint` | `ruff check` + `ruff format --check` on `src`, `dashboard`, `deepqlearning` |
 | `tox -e type` | `mypy` type check (lenient; non-blocking for now) |
-| `tox -e notebooks` | Executes `ExampleSimulation.ipynb` end-to-end (slow) |
 | `tox -e dashboard` | Solara dashboard tests |
 | `tox -e deepqlearning` | Reinforcement-learning tests (installs torch) |
 | `tox -e docs` | Builds the Sphinx HTML docs with warnings treated as errors |
@@ -53,7 +52,7 @@ scripts); tests fail while they are stale.
 To run the fast unit suite directly:
 
 ```bash
-pytest src/life_model/tests/ -m "not notebooks" --cov
+pytest src/life_model/tests/ --cov
 ```
 
 ## Code style
@@ -62,7 +61,7 @@ pytest src/life_model/tests/ -m "not notebooks" --cov
   [ruff](https://docs.astral.sh/ruff/); run `ruff format` and `ruff check --fix`
   (or just `pre-commit run --all-files`) before pushing.
 - Notebook outputs are stripped by `nbstripout` on commit, so committed
-  notebooks (including `ExampleSimulation.ipynb`) carry no cell outputs.
+  notebooks carry no cell outputs.
 
 ## Making changes
 

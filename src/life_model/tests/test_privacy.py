@@ -21,7 +21,7 @@ import yaml
 
 PACKAGE = Path(__file__).resolve().parents[1]
 
-#: Synthetic people (example specs, fixtures, the example notebook).
+#: Synthetic people (example specs and fixtures).
 SYNTHETIC_PEOPLE = frozenset(
     {
         "Alex",

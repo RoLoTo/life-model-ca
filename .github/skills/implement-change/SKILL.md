@@ -21,8 +21,8 @@ expected values only on purpose.
    `src/life_model/tests/fixtures/test_config.yaml`, never the live defaults, so results don't
    drift when real-world constants are refreshed. Tax changes must also keep the household goldens
    (`src/life_model/tests/goldens/households/`, hand-worked IRS returns) green.
-4. **Re-baseline deliberately.** Bug fixes change simulation outputs. When `ExampleSimulation.ipynb`,
-   golden frames or a household golden shift, re-execute and inspect the delta — confirm it matches the fix's
+4. **Re-baseline deliberately.** Bug fixes change simulation outputs. When golden frames or
+   a household golden shift, re-execute and inspect the delta — confirm it matches the fix's
    expected direction (e.g. "married couples now pay housing" lowers their bank balance) before
    committing new baselines. Use the `verify-simulation` skill for money-flow changes.
 5. **Tax/financial constants must be verified** against primary sources (IRS Rev. Proc.,

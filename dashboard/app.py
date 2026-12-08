@@ -4,8 +4,6 @@ Mesa Dashboard for Life Model Financial Simulation
 This module provides a Solara-based interactive dashboard for the life_model
 financial simulation package. Users can configure family parameters, choose an
 economic scenario, run simulations, and visualize financial projections.
-
-Based on the ExampleSimulation.ipynb notebook.
 """
 
 from datetime import datetime

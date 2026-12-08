@@ -96,9 +96,6 @@ the expected direction. An unexplained column moving = investigate before commit
   `worksheet.md` diff line by line.
 - **Generated docs** (`docs/household-spec.md`, `docs/outputs.md`, `docs/constructor-cheatsheet.md`):
   regenerate after changing their sources (see `dev-setup`).
-- **`ExampleSimulation.ipynb`**: `jupyter nbconvert --to notebook --execute --inplace
-  ExampleSimulation.ipynb` (use the dev-setup venv), then eyeball the final stats table and charts
-  against step 2 before committing.
 
 State in the commit message *why* each number moved.
 

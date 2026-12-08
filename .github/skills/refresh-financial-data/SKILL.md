@@ -85,7 +85,7 @@ there — don't add live values to it.
    the library from its own table of published amounts (2024-2026 today). For a new tax year, add the
    year's amounts there from the same primary sources, generate the year's goldens, and require
    `test_household_goldens.py` to pass: a mismatch means the YAML or the worksheet is wrong.
-7. **Re-run the full suite and the example notebook** (see `dev-setup` and `verify-simulation`);
+7. **Re-run the full suite** (see `dev-setup` and `verify-simulation`);
    commit the data change and any re-baseline separately.
 8. **Sanity table in the PR/commit message**: old value → new value → source, one row per
    constant. Flag anything that moved >10% for reviewer attention.

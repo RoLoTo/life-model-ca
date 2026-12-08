@@ -40,7 +40,7 @@ month. Its Canadian tax and cash-flow workflows cover
 
 ## Inherited U.S. compatibility
 
-The fork retains the U.S. simulation path, tutorials, dashboard, notebook and research
+The fork retains the U.S. simulation path, tutorials, dashboard and research
 tooling. See [inherited U.S. compatibility](docs/inherited.md).
 
 ## Contributing and license

@@ -1,6 +1,6 @@
 # Life Model Financial Simulation Dashboard
 
-This dashboard provides an interactive interface for running financial simulations using the Mesa framework and Solara visualization. It is based on the `ExampleSimulation.ipynb` notebook and allows users to model the personal finances of a family over time.
+This dashboard provides an interactive interface for running financial simulations using the Mesa framework and Solara visualization. It allows users to model the personal finances of a family over time.
 
 ## Features
 
@@ -116,4 +116,4 @@ To add new parameters or visualizations:
 For issues or questions:
 1. Run the tests: `pytest dashboard/tests/`
 2. Review the console output when running the dashboard
-3. Refer to the original `ExampleSimulation.ipynb` for simulation logic
+3. See the [U.S. household walkthrough](../docs/modeling-a-household.md) for model behavior

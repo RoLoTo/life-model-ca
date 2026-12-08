@@ -10,8 +10,7 @@ They use U.S. households and financial rules. For Ontario scenarios, start with 
 - [2020–2025 U.S. backtest](backtest-2020-2025.md)
 - [Household modeling agent skill](agent-skills/model-household/SKILL.md)
 
-The fork repository contains the [example notebook](https://github.com/RoLoTo/life-model-ca/blob/main/ExampleSimulation.ipynb),
-[packaged example specs](https://github.com/RoLoTo/life-model-ca/tree/main/src/life_model/spec/examples),
+The fork repository contains [packaged example specs](https://github.com/RoLoTo/life-model-ca/tree/main/src/life_model/spec/examples),
 and the [dashboard](https://github.com/RoLoTo/life-model-ca/tree/main/dashboard),
 [reinforcement learning](https://github.com/RoLoTo/life-model-ca/tree/main/deepqlearning), and
 [language-model adviser](https://github.com/RoLoTo/life-model-ca/tree/main/slm) setup guides.
