@@ -4,6 +4,10 @@ Can a fictional Ontario retiree cover C$2,000 a month for two years? **Yes, in
 this projection.** The model covers the requested spending in 2026 and 2027,
 and the bank balance at the end of 2027 is C$14,041.
 
+In this guide you run the projection, find the retiree's tax bill in the
+results, then raise the budget and see how much cushion is left. It uses one
+synthetic spec and three `life-model` commands.
+
 ## Run the projection
 
 The [retirement example](../examples/canada/ontario-retirement-2026.json) uses
@@ -60,9 +64,14 @@ payment when reading the year-end results.
 
 ## Continue from here
 
-- [Compare several housing and funding choices at once](ontario-optimization.md#joint-search)
-  and see what happens when a higher mortgage rate threatens the spending budget.
-- [Configure an Ontario household](ontario-households.md) or look up a field in the
+- **Does the plan survive a rate shock?** [Compare several housing and funding
+  choices at once](ontario-optimization.md#joint-search) and see what happens when
+  a higher mortgage rate threatens the spending budget.
+- **What about CPP and OAS?** Add public pensions and OAS recovery with
+  [retirement income and tax](ontario-retirement-tax.md#cpp-and-old-age-security).
+- **Ready for your own household?** [Configure an Ontario household](ontario-households.md)
+  in the git-ignored `my-models/` directory, and look up fields in the
   [household schema](household-spec.md).
-- [Run the employee equity and corporation example](ontario-integrated-example.md)
-  to follow option funding, share proceeds and dividends in one projection.
+- **Still working, with equity or a corporation?** [Run the employee equity and
+  corporation example](ontario-integrated-example.md) to follow option funding,
+  share proceeds and dividends in one projection.
